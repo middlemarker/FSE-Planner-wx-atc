@@ -11,7 +11,7 @@ Weather map rules already implemented:
 
 - Several weather types can be visible at once. Precipitation is above clouds.
 - Missing coverage is hatched. Do not hatch clear sky or zero precipitation inside a covered tile.
-- Clouds use the latest complete daily GIBS composite. Clear sky stays faintly visible. Clouds are dark grey.
+- Clouds use hourly NOAA GMGSI longwave infrared through about 72.7° north and south. The latest complete daily GIBS cloud-fraction composite fills the polar caps. Clear sky stays faintly visible. Clouds are dark grey.
 - RainViewer native zoom stops at 7. Higher map zooms stretch that tile. Never display the provider's unsupported-zoom image.
 - The layers panel stays limited to controls. Put warnings and errors behind the status icon.
 

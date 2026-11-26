@@ -15,7 +15,7 @@ import { layerProductTime, shortUpdated } from './layerTime.mjs';
 
 const cloudSymbols = { CLR: '○', SKC: '○', NSC: '○', NCD: '○', FEW: '◔', SCT: '◑', BKN: '◕', OVC: '●', VV: '⊗', OVX: '⊗', UNKNOWN: '?' };
 const WEATHER_TYPE_ORDER = [
-  { id: 'cloud_cover', label: 'Clouds', stack: 410, defaultLayer: 'cloud_cover_daily' },
+  { id: 'cloud_cover', label: 'Clouds', stack: 410, defaultLayer: 'cloud_cover_mosaic' },
   { id: 'ceiling', label: 'Cloud ceiling', stack: 416, defaultLayer: 'cloud_ceiling_forecast' },
   { id: 'radar', label: 'Rain radar', stack: 422, defaultLayer: 'radar_norway' },
   { id: 'precipitation', label: 'Precipitation', stack: 430, defaultLayer: 'precipitation_recent' },
@@ -31,6 +31,20 @@ function weatherTypes(catalog) {
     const known = WEATHER_TYPE_ORDER.find(item => item.id === type.id);
     return { ...known, ...type, stack: type.stack ?? known?.stack ?? 430, label: type.label || known?.label || type.id };
   }).sort((a, b) => a.stack - b.stack);
+}
+function migrateCloudProvider(stored, catalog) {
+  if (!stored || stored.weatherCloudSource === 'mosaic') return stored;
+  const mosaic = catalog?.layers?.some(layer => layer.id === 'cloud_cover_mosaic' && layer.available);
+  if (!mosaic) return stored;
+  const cloud = stored.weatherSelections?.cloud_cover;
+  const next = { ...stored, weatherCloudSource: 'mosaic' };
+  if (cloud?.provider === 'cloud_cover_daily') {
+    next.weatherSelections = {
+      ...stored.weatherSelections,
+      cloud_cover: { ...cloud, provider: 'cloud_cover_mosaic', slice: '' },
+    };
+  }
+  return next;
 }
 function buildWeatherSelections(catalog, stored) {
   const selections = {};
@@ -59,10 +73,13 @@ function popup(lines) {
   for (const line of lines.filter(Boolean)) { const row = document.createElement('div'); row.textContent = line; div.appendChild(row); }
   return div;
 }
-function utcTime(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(11, 16) + ' UTC';
+function rasterPaneZ(stack) {
+  const value = Number(stack);
+  if (!Number.isFinite(value)) return 370;
+  // Routes live in Leaflet's overlay pane at 400. Keep cloud under precipitation,
+  // both above VATSIM sectors and below routes, so a click hits the route.
+  if (value >= 400) return Math.min(389, 370 + Math.max(0, value - 410));
+  return Math.max(210, Math.min(389, value));
 }
 function layerLabel(name, time, stale = false) {
   return <Box component="span" sx={{ display: 'inline-flex', alignItems: 'baseline' }}>
@@ -79,29 +96,6 @@ function focusedNotice(text) {
   if (/tile failed to load/i.test(value)) return 'Tile failed to load';
   if (/image failed to load/i.test(value)) return 'Image failed to load';
   return value.replace(/^Weather layers:\s*/i, '');
-}
-function utcDateTime(value) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
-}
-function layerTimeText(manifest, slice) {
-  if (manifest?.valid_start && manifest.valid_end && manifest.valid_start !== manifest.valid_end) return `Valid ${utcDateTime(manifest.valid_start)} to ${utcDateTime(manifest.valid_end)}`;
-  if (manifest?.valid_end || manifest?.valid_start) return `Valid ${utcTime(manifest.valid_end || manifest.valid_start)}`;
-  if (slice?.time_label || manifest?.time_label) return slice?.time_label || manifest.time_label;
-  return 'Valid time unavailable';
-}
-function layerPopup(manifest, slice) {
-  return popup([
-    manifest?.label,
-    layerTimeText(manifest, slice),
-    manifest?.model_run_time ? `Run: ${utcTime(manifest.model_run_time)}` : null,
-    manifest?.retrieved_at ? `Retrieved: ${utcTime(manifest.retrieved_at)}` : null,
-    manifest?.manifest_generated_at ? `Manifest: ${utcTime(manifest.manifest_generated_at)}` : null,
-    manifest?.provider && manifest?.product ? `${manifest.provider} · ${manifest.product}` : manifest?.provider,
-    manifest?.units ? `Units: ${manifest.units}` : null,
-    ...(manifest?.warnings || []),
-  ]);
 }
 function layerImageUrl(manifest) {
   if (!manifest?.image) return null;
@@ -127,17 +121,72 @@ function paintNoCoverageHatch(context, coords, tileSize) {
   context.stroke();
   context.restore();
 }
+function loadTileImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('tile image failed'));
+    image.src = url;
+  });
+}
+
 function createCoverageTileLayer(urlTemplate, options = {}) {
   const minNativeZoom = options.minNativeZoom ?? 0;
   const maxNativeZoom = options.maxNativeZoom ?? minNativeZoom;
   const tileSize = options.tileSize || 256;
+  const prepared = new Map();
+  const prepare = (url) => {
+    const cached = prepared.get(url);
+    if (cached) return cached;
+    const job = (async () => {
+      let image = null;
+      let lastError = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          image = await loadTileImage(url);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!image) {
+        prepared.delete(url);
+        throw lastError;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = tileSize;
+      canvas.height = tileSize;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(image, 0, 0, tileSize, tileSize);
+      try {
+        const pixels = context.getImageData(0, 0, tileSize, tileSize);
+        if (isUnsupportedZoomNotice(pixels.data)) return { blocked: true };
+        if (options.colorTreatment === 'cloud-fraction-alpha') {
+          recolorCloudFractionPixels(pixels.data);
+          context.putImageData(pixels, 0, 0);
+        }
+        return { canvas, covered: tileHasVisibleCoverage(pixels.data), blocked: false };
+      } catch {
+        return { image, covered: true, blocked: false };
+      }
+    })().catch(error => {
+      prepared.delete(url);
+      throw error;
+    });
+    prepared.set(url, job);
+    return job;
+  };
   const CoverageLayer = L.GridLayer.extend({
     createTile(coords, done) {
       const tile = document.createElement('canvas');
       tile.width = tileSize;
       tile.height = tileSize;
-      const context = tile.getContext('2d', { willReadFrequently: true });
+      tile.style.pointerEvents = 'none';
+      const context = tile.getContext('2d');
       let settled = false;
+      let loadFailed = false;
       const finish = (error) => {
         if (settled) return;
         settled = true;
@@ -146,44 +195,25 @@ function createCoverageTileLayer(urlTemplate, options = {}) {
       const showNoCoverage = () => {
         context.clearRect(0, 0, tileSize, tileSize);
         paintNoCoverageHatch(context, coords, tileSize);
-        finish(null);
+        finish(loadFailed ? new Error('tile failed') : null);
       };
       const zooms = coverageZoomLadder(coords.z, minNativeZoom, maxNativeZoom);
       const paint = (index) => {
+        if (index >= zooms.length) { showNoCoverage(); return; }
         const sample = coverageTileSample(coords, zooms[index], tileSize);
-        if (!sample) {
-          if (index + 1 < zooms.length) paint(index + 1);
-          else showNoCoverage();
-          return;
-        }
-        const image = new Image();
-        image.onload = () => {
+        if (!sample) { paint(index + 1); return; }
+        prepare(tileUrlFromTemplate(urlTemplate, sample.z, sample.x, sample.y)).then(source => {
+          if (settled) return;
+          if (!source || source.blocked || !source.covered) { paint(index + 1); return; }
           context.clearRect(0, 0, tileSize, tileSize);
           context.imageSmoothingEnabled = sample.sourceSize !== tileSize;
-          context.drawImage(image, sample.sourceX, sample.sourceY, sample.sourceSize, sample.sourceSize, 0, 0, tileSize, tileSize);
-          try {
-            const pixels = context.getImageData(0, 0, tileSize, tileSize);
-            if (isUnsupportedZoomNotice(pixels.data)) {
-              if (index + 1 < zooms.length) paint(index + 1);
-              else showNoCoverage();
-              return;
-            }
-            if (options.colorTreatment === 'cloud-fraction-alpha') {
-              recolorCloudFractionPixels(pixels.data);
-              context.putImageData(pixels, 0, 0);
-            }
-            if (!tileHasVisibleCoverage(pixels.data)) showNoCoverage();
-            else finish(null);
-          } catch {
-            finish(null);
-          }
-        };
-        image.onerror = () => {
-          if (index + 1 < zooms.length) paint(index + 1);
-          else showNoCoverage();
-        };
-        image.crossOrigin = 'anonymous';
-        image.src = tileUrlFromTemplate(urlTemplate, sample.z, sample.x, sample.y);
+          const bitmap = source.canvas || source.image;
+          context.drawImage(bitmap, sample.sourceX, sample.sourceY, sample.sourceSize, sample.sourceSize, 0, 0, tileSize, tileSize);
+          finish(null);
+        }).catch(() => {
+          loadFailed = true;
+          if (!settled) paint(index + 1);
+        });
       };
       if (!zooms.length) showNoCoverage();
       else paint(0);
@@ -194,6 +224,7 @@ function createCoverageTileLayer(urlTemplate, options = {}) {
     pane: options.pane,
     opacity: options.opacity,
     attribution: options.attribution,
+    interactive: false,
     tileSize,
   });
 }
@@ -231,6 +262,7 @@ function createEquirectangularRasterLayer(imageUrl, options = {}) {
       const size = this.getTileSize();
       tile.width = size.x;
       tile.height = size.y;
+      tile.style.pointerEvents = 'none';
       const context = tile.getContext('2d');
       if (!this._source) {
         setTimeout(() => done(null, tile), 0);
@@ -334,8 +366,9 @@ export default function EnvironmentLayers({ map }) {
   React.useEffect(() => {
     if (!layerCatalog) return;
     setVisible(current => {
-      if (current.weatherSelections && types.every(type => current.weatherSelections[type.id])) return current;
-      return { ...current, weatherSelections: buildWeatherSelections(layerCatalog, current) };
+      const migrated = migrateCloudProvider(current, layerCatalog);
+      if (migrated.weatherSelections && types.every(type => migrated.weatherSelections[type.id])) return migrated;
+      return { ...migrated, weatherSelections: buildWeatherSelections(layerCatalog, migrated), weatherCloudSource: 'mosaic' };
     });
   }, [layerCatalog, types]);
   React.useEffect(() => {
@@ -388,8 +421,9 @@ export default function EnvironmentLayers({ map }) {
     return () => controller.abort();
   }, [visible.weatherMap, enabledSignature, layerReload, types]);
   React.useEffect(() => {
-    for (const [name, z] of [['environmentSectors', 350], ['environmentWeather', 450]]) {
-      if (!map.getPane(name)) map.createPane(name).style.zIndex = z;
+    for (const [name, z] of [['environmentSectors', 350], ['environmentWeather', 395]]) {
+      const pane = map.getPane(name) || map.createPane(name);
+      pane.style.zIndex = String(z);
     }
     const sectorLayer = L.layerGroup().addTo(map), weatherLayer = L.layerGroup().addTo(map);
     const sectorRenderer = L.svg({ pane: 'environmentSectors', padding: 0.2 }).addTo(map);
@@ -537,12 +571,12 @@ export default function EnvironmentLayers({ map }) {
       if (existing?.signature === signature) continue;
       existing?.overlay.remove();
       const paneName = `environmentWeatherRaster-${type.id}`;
-      if (!map.getPane(paneName)) map.createPane(paneName).style.zIndex = String(type.stack);
-      else map.getPane(paneName).style.zIndex = String(type.stack);
+      const pane = map.getPane(paneName) || map.createPane(paneName);
+      pane.style.zIndex = String(rasterPaneZ(type.stack));
+      pane.style.pointerEvents = 'none';
       const imageUrl = layerImageUrl(manifest);
       const tileUrl = layerTileUrl(manifest);
       if (!imageUrl && !tileUrl) continue;
-      const slice = (view.timeline?.slices || []).find(item => item.id === view.slice) || null;
       const overlay = tileUrl
         ? createCoverageTileLayer(tileUrl, {
           pane: paneName,
@@ -556,10 +590,9 @@ export default function EnvironmentLayers({ map }) {
         : createEquirectangularRasterLayer(imageUrl, {
           pane: paneName,
           opacity: layerOpacity(selection.opacity),
-          interactive: true,
+          interactive: false,
           onError: () => setLayerError('Weather layer image failed to load from the provider.'),
         });
-      overlay.bindPopup(layerPopup(manifest, slice));
       overlay.addTo(map);
       weatherRasterRef.current.set(type.id, { overlay, signature });
     }

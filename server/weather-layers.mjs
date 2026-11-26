@@ -1,4 +1,7 @@
+import { cloudTileNeeds, GMGSI_LATITUDE_LIMIT, gmgsiLatestTime } from './cloud-mosaic.mjs';
+
 const NASA_GIBS_ATTRIBUTION = 'NASA Global Imagery Browse Services (GIBS), part of NASA ESDIS';
+const NOAA_GMGSI_ATTRIBUTION = 'NOAA/NESDIS Global Mosaic of Geostationary Satellite Imagery, via nowCOAST';
 const RAINVIEWER_ATTRIBUTION = 'RainViewer weather radar API';
 const GIBS_TILE_MATRIX_SET = 'GoogleMapsCompatible_Level6';
 const GIBS_TILE_BASE = 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best';
@@ -12,7 +15,7 @@ function timedFetch(fetchImpl, url, init = {}, timeoutMs = 8000) {
 }
 
 const WEATHER_TYPES = [
-  { id: 'cloud_cover', label: 'Clouds', stack: 410, defaultLayer: 'cloud_cover_daily' },
+  { id: 'cloud_cover', label: 'Clouds', stack: 410, defaultLayer: 'cloud_cover_mosaic' },
   { id: 'ceiling', label: 'Cloud ceiling', stack: 416, defaultLayer: 'cloud_ceiling_forecast' },
   { id: 'radar', label: 'Rain radar', stack: 422, defaultLayer: 'radar_norway' },
   { id: 'precipitation', label: 'Precipitation', stack: 430, defaultLayer: 'precipitation_recent' },
@@ -41,6 +44,31 @@ const LAYERS = [
       maxNativeZoom: 6,
       attribution: NASA_GIBS_ATTRIBUTION,
       attributionUrl: 'https://www.earthdata.nasa.gov/eosdis/science-system-description/eosdis-components/gibs',
+    },
+  },
+  {
+    id: 'cloud_cover_mosaic',
+    label: 'Recent clouds',
+    kind: 'recent',
+    phenomenon: 'cloud_cover',
+    defaultProvider: 'gmgsi',
+    providerLabel: 'NOAA GMGSI + MODIS',
+    available: true,
+    hasTimeline: false,
+    defaultOpacity: 0.55,
+    legend: 'Faint white is clear sky. Deeper grey is more cloud.',
+    summary: `Hourly geostationary infrared through about ${GMGSI_LATITUDE_LIMIT}° north and south. The latest complete MODIS cloud-fraction day fills the polar caps.`,
+    source: {
+      type: 'cloud-mosaic',
+      layer: 'MODIS_Terra_Cloud_Fraction_Day',
+      product: 'GMGSI longwave infrared',
+      dataKind: 'satellite_imagery',
+      units: 'visual infrared cloud tile',
+      timePolicy: 'complete_daily',
+      minNativeZoom: 0,
+      maxNativeZoom: 6,
+      attribution: `${NOAA_GMGSI_ATTRIBUTION}; ${NASA_GIBS_ATTRIBUTION}`,
+      attributionUrl: 'https://nowcoast.noaa.gov/',
     },
   },
   {
@@ -164,14 +192,32 @@ function gibsTileUrl(gibsLayer, timeToken, z, x, y) {
   return `${GIBS_TILE_BASE}/${gibsLayer}/default/${encodeURIComponent(timeToken)}/${GIBS_TILE_MATRIX_SET}/${z}/${y}/${x}.png`;
 }
 
+async function gibsTileSize(fetchImpl, url) {
+  const response = await timedFetch(fetchImpl, url);
+  if (!response.ok) return 0;
+  const header = Number(response.headers.get('content-length') || 0);
+  if (header > 0) {
+    try { await response.body?.cancel(); } catch { /* The size is already known. */ }
+    return header;
+  }
+  return (await response.arrayBuffer()).byteLength;
+}
+
+// `default` is the in-progress day. Some of its tiles are empty and omit
+// layer-time-actual, so time has to be read from a tile that actually has the header.
 async function gibsActualTime(gibsLayer, fetchImpl = fetch) {
   const cacheable = fetchImpl === fetch;
   const cached = gibsTimeCache.get(gibsLayer);
   if (cacheable && cached && Date.now() - cached.checkedAt < 10 * 60 * 1000) return cached.time;
-  const response = await timedFetch(fetchImpl, gibsTileUrl(gibsLayer, 'default', 2, 1, 1), { method: 'HEAD' });
-  if (!response.ok) throw new Error(`GIBS tile metadata HTTP ${response.status}`);
-  const time = response.headers.get('layer-time-actual') || null;
-  if (cacheable) gibsTimeCache.set(gibsLayer, { time, checkedAt: Date.now() });
+  let time = null;
+  for (const [z, x, y] of [[0, 0, 0], [1, 0, 0], [2, 2, 1]]) {
+    const response = await timedFetch(fetchImpl, gibsTileUrl(gibsLayer, 'default', z, x, y));
+    if (!response.ok) continue;
+    time = response.headers.get('layer-time-actual') || null;
+    try { await response.body?.cancel(); } catch { /* Header already read. */ }
+    if (time) break;
+  }
+  if (cacheable && time) gibsTimeCache.set(gibsLayer, { time, checkedAt: Date.now() });
   return time;
 }
 
@@ -180,8 +226,9 @@ export function completeDailyTimeToken(actualIso, now = Date.now()) {
   const actualDate = String(actualIso).slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(actualDate)) return null;
   const today = new Date(now).toISOString().slice(0, 10);
-  if (actualDate < today) return actualDate;
-  return new Date(Date.parse(`${actualDate}T00:00:00Z`) - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  let token = actualDate;
+  while (token >= today) token = previousDate(token);
+  return token;
 }
 
 function previousDate(date) {
@@ -213,12 +260,12 @@ async function gibsFrame(source, fetchImpl = fetch, now = Date.now()) {
   const cacheKey = `${source.layer}:${new Date(now).toISOString().slice(0, 10)}`;
   const cached = gibsFrameCache.get(cacheKey);
   if (cacheable && cached && Date.now() - cached.checkedAt < 10 * 60 * 1000) return cached.frame;
-  let token = completeDailyTimeToken(advertised, now);
+  const today = new Date(now).toISOString().slice(0, 10);
+  let token = completeDailyTimeToken(advertised, now) || previousDate(today);
   let frame = null;
-  for (let attempt = 0; token && attempt < 3; attempt += 1) {
-    const probe = await timedFetch(fetchImpl, gibsTileUrl(source.layer, token, 2, 2, 1), { method: 'HEAD' });
-    const length = Number(probe.headers.get('content-length') || 0);
-    if (probe.ok && (!length || length > 1500)) {
+  for (let attempt = 0; token && attempt < 8; attempt += 1) {
+    const size = await gibsTileSize(fetchImpl, gibsTileUrl(source.layer, token, 2, 2, 1));
+    if (size > 4000) {
       const interval = dailyInterval(token);
       frame = {
         timeToken: token,
@@ -265,6 +312,25 @@ function gibsWarnings(layer, frame) {
     warnings.push(`Zoom above level ${layer.source.maxNativeZoom} is a stretched view of the native tiles.`);
   }
   return warnings;
+}
+
+async function cloudMosaicFrame(source, fetchImpl, now) {
+  const [gmgsiTime, modis] = await Promise.all([
+    gmgsiLatestTime(fetchImpl),
+    gibsFrame(source, fetchImpl, now),
+  ]);
+  return { gmgsiTime, modis };
+}
+
+function mosaicWarnings(frame) {
+  return [
+    'Tiles are provider-styled visual context. A light hatch marks a tile with no coverage and is not clear weather.',
+    `Hourly infrared cloud tops through about ${GMGSI_LATITUDE_LIMIT}° north and south. Cold ground can look like cloud.`,
+    frame.modis?.complete
+      ? `Poleward of that edge uses the MODIS cloud-fraction day ${frame.modis.timeToken}.`
+      : 'Poleward of that edge, a complete cloud-fraction day was unavailable.',
+    'Zoom above level 6 is a stretched view of the native tiles.',
+  ];
 }
 
 async function rainviewerMetadata(fetchImpl = fetch) {
@@ -338,6 +404,31 @@ export async function weatherLayerTimeline(layerId, { now = Date.now(), fetchImp
       generatedAt: nowIso(now),
     };
   }
+  if (layer.source?.type === 'cloud-mosaic') {
+    const frame = await cloudMosaicFrame(layer.source, fetchImpl, now);
+    const time = frame.gmgsiTime;
+    return {
+      schemaVersion: 1,
+      layer: layer.id,
+      selected: 'latest',
+      slices: [{
+        id: 'latest',
+        label: time ? `${time.slice(11, 16)}Z` : 'Latest',
+        valid_start: time,
+        valid_end: time,
+        model_run_time: null,
+        published_at: null,
+        retrieved_at: null,
+        manifest_generated_at: nowIso(now),
+        time_label: time ? `Infrared ${time}` : 'Latest infrared hour',
+        age_label: time ? `${time.slice(11, 16)}Z` : 'Latest',
+        stale: null,
+        time_quality: time ? 'provider_dimension_time' : 'provider_default_time',
+        manifest_url: `/api/environment/v1/weather/layers/${layer.id}/latest/manifest`,
+      }],
+      generatedAt: nowIso(now),
+    };
+  }
   const frame = layer.source?.type === 'gibs' ? await gibsFrame(layer.source, fetchImpl, now) : null;
   return {
     schemaVersion: 1,
@@ -406,6 +497,46 @@ export async function weatherLayerManifest(layerId, sliceId, { now = Date.now(),
     };
   }
   if (sliceId !== 'latest') return null;
+  if (layer.source?.type === 'cloud-mosaic') {
+    const frame = await cloudMosaicFrame(layer.source, fetchImpl, now);
+    const time = frame.gmgsiTime;
+    return {
+      schemaVersion: 1,
+      layer: layer.id,
+      label: layer.label,
+      provider: 'NOAA',
+      provider_id: 'gmgsi',
+      product: layer.source.product,
+      product_version: null,
+      data_kind: layer.source.dataKind,
+      phenomenon: layer.phenomenon,
+      valid_start: time,
+      valid_end: time,
+      model_run_time: null,
+      published_at: null,
+      retrieved_at: null,
+      manifest_generated_at: generatedAt,
+      time_label: time ? `Infrared ${time}` : 'Latest infrared hour',
+      time_quality: time ? 'provider_dimension_time' : 'provider_default_time',
+      units: layer.source.units,
+      crs: 'EPSG:3857',
+      bounds: [-180, -85.0511, 180, 85.0511],
+      grid_registration: 'web_mercator_tile',
+      height_reference: null,
+      tile: tileTemplate(layer, 'latest'),
+      defaultOpacity: layer.defaultOpacity,
+      legend: { label: layer.legend },
+      warnings: mosaicWarnings(frame),
+      attribution: layer.source.attribution,
+      attribution_url: layer.source.attributionUrl,
+      source_url: 'https://nowcoast.noaa.gov/geoserver/observations/satellite/ows',
+      fill_valid_start: frame.modis?.validStart || null,
+      fill_valid_end: frame.modis?.validEnd || null,
+      fill_product: 'MODIS Terra Cloud Fraction Day',
+      stale: null,
+      source_sha256: null,
+    };
+  }
   const frame = layer.source?.type === 'gibs' ? await gibsFrame(layer.source, fetchImpl, now) : null;
   return {
     schemaVersion: 1,
@@ -456,6 +587,21 @@ export async function weatherLayerTileSource(layerId, sliceId, z, x, y, { now = 
   const maxZoom = layer.source?.maxNativeZoom ?? zoom;
   if (!Number.isInteger(zoom) || zoom < minZoom || zoom > maxZoom) return null;
   if (!Number.isInteger(tileX) || !Number.isInteger(tileY) || tileX < 0 || tileY < 0) return null;
+  if (layer.source?.type === 'cloud-mosaic' && sliceId === 'latest') {
+    const world = 2 ** zoom;
+    if (tileY >= world) return null;
+    const frame = await cloudMosaicFrame(layer.source, fetchImpl, now);
+    return {
+      render: 'cloud-mosaic',
+      contentType: 'image/png',
+      z: zoom,
+      x: tileX,
+      y: tileY,
+      needs: cloudTileNeeds(zoom, tileY),
+      gmgsiTime: frame.gmgsiTime,
+      modisUrl: gibsTileUrl(layer.source.layer, frame.modis.timeToken, zoom, tileX, tileY),
+    };
+  }
   if (layer.source?.type === 'gibs' && sliceId === 'latest') {
     const frame = await gibsFrame(layer.source, fetchImpl, now);
     return {

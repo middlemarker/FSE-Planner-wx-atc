@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
 import { createCache } from './cache.mjs';
 import { loadAirspace, loadVatsim, loadWeather } from './providers.mjs';
+import { renderCloudMosaicTile } from './cloud-mosaic.mjs';
 import { weatherLayerCatalog, weatherLayerImageSource, weatherLayerManifest, weatherLayerTileSource, weatherLayerTimeline } from './weather-layers.mjs';
 
 const WEATHER_SOURCES = new Set(['auto', 'awc', 'cycles', 'vatsim']);
@@ -103,9 +104,22 @@ export function createEnvironmentServer({ loaders = {}, allowedOrigins = [], cac
           const sliceId = decodePathPart(tileMatch[2]);
           if (!layerId || !sliceId) { res.writeHead(400); return res.end(); }
           const source = await weatherLayerTileSource(layerId, sliceId, tileMatch[3], tileMatch[4], tileMatch[5], { fetchImpl: weatherLayerFetch });
+          if (source?.render === 'cloud-mosaic') {
+            const body = await renderCloudMosaicTile(source, weatherLayerFetch);
+            res.writeHead(200, {
+              'Content-Type': 'image/png',
+              'Cache-Control': 'public, max-age=300',
+              'Content-Length': body.length,
+            });
+            return res.end(body);
+          }
           if (!source?.url) { res.writeHead(404); return res.end(); }
-          const upstream = await weatherLayerFetch(source.url, { signal: AbortSignal.timeout(15000) });
-          if (!upstream.ok) throw new Error(`Weather layer tile HTTP ${upstream.status}`);
+          let upstream = null;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            upstream = await weatherLayerFetch(source.url, { signal: AbortSignal.timeout(15000) });
+            if (upstream.ok || (upstream.status < 500 && upstream.status !== 429)) break;
+          }
+          if (!upstream?.ok) throw new Error(`Weather layer tile HTTP ${upstream?.status || 0}`);
           const contentType = upstream.headers.get('content-type') || source.contentType;
           const body = Buffer.from(await upstream.arrayBuffer());
           res.writeHead(200, {

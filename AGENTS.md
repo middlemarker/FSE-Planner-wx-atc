@@ -18,7 +18,7 @@ The browser talks only to this API. The API calls VATSIM, NOAA METAR, GitHub air
 
 - `server/` serves VATSIM, METAR snapshots, VATSpy/SimAware boundaries, and weather tiles.
 - Map layers: VATSIM coverage with an opacity slider, METAR markers, and simultaneous cloud, precipitation, and rain-radar layers. Precipitation draws above clouds. Each weather type has its own provider, time, and opacity.
-- Clouds use the latest complete NASA GIBS daily composite, not the unfinished current UTC day. Clear sky is a faint white veil. Clouds darken toward grey. Zoom past the native tiles is stretched.
+- Clouds use hourly NOAA GMGSI longwave infrared through about 72.7° north and south. Poleward of that edge, the latest complete NASA GIBS MODIS daily cloud-fraction composite fills the gap. The in-progress MODIS day is skipped. Clear sky is a faint white veil. Clouds darken toward grey. Zoom past the native tiles is stretched.
 - RainViewer zoom 8 and above is a fixed "Zoom Level Not Supported" image. Radar and the precipitation nowcast stop at zoom 7 and stretch that tile.
 - A weather tile is hatched only when the whole tile has no coverage. Transparent pixels inside a covered tile are clear weather or no echo, not missing data.
 - Route Finder can turn ATC coverage and observed weather off, prefer them, or require them. Saved routes from 1.19.8 remain.

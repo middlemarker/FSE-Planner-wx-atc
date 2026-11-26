@@ -129,7 +129,7 @@ test('weather layer catalog exposes honest availability and tile metadata', asyn
   assert.match((await weatherLayerTileSource('radar_norway', 'testframe', 7, 66, 40, { fetchImpl: weatherLayerFetchStub })).url, /\/256\/7\/66\/40\/2\/1_1\.png$/);
   assert.equal(await weatherLayerTileSource('radar_norway', 'testframe', 8, 132, 80, { fetchImpl: weatherLayerFetchStub }), null);
   assert.equal(effectiveNativeZoom(10, 'radar_observation'), 7);
-  assert.deepEqual(coverageZoomLadder(12, 0, 7), [7, 6, 5]);
+  assert.deepEqual(coverageZoomLadder(12, 0, 7), [7, 6, 5, 4, 3, 2, 1, 0]);
   const stretchedRadar = coverageTileSample({ z: 9, x: 264, y: 160 }, 7);
   assert.equal(stretchedRadar.z, 7);
   assert.equal(stretchedRadar.sourceSize, 64);
@@ -141,6 +141,26 @@ test('weather layer catalog exposes honest availability and tile metadata', asyn
   assert.equal(isUnsupportedZoomNotice(notice), true);
   assert.equal(isUnsupportedZoomNotice(Uint8ClampedArray.of(0, 80, 220, 255, 0, 0, 0, 0)), false);
   assert.equal(weatherLayerImageSource('cloud_cover_daily', 'latest'), null);
+});
+
+test('cloud cover skips an empty default tile and keeps a populated day', async () => {
+  const fetchImpl = (url) => {
+    const href = String(url);
+    if (href.includes('/default/default/') && href.endsWith('/2/1/1.png')) {
+      return Promise.resolve(new Response('', { status: 200, headers: { 'content-length': '1189', 'content-type': 'image/png' } }));
+    }
+    if (href.includes('/default/default/')) {
+      return Promise.resolve(new Response('', { status: 200, headers: { 'content-length': '1570', 'content-type': 'image/png', 'layer-time-actual': '2026-11-27T00:00:00Z' } }));
+    }
+    const date = href.match(/\/(\d{4}-\d{2}-\d{2})\//)?.[1];
+    const length = date === '2026-11-27' ? '1748' : '14760';
+    return Promise.resolve(new Response('', { status: 200, headers: { 'content-length': length, 'content-type': 'image/png', 'layer-time-actual': date ? `${date}T00:00:00Z` : '' } }));
+  };
+  const manifest = await weatherLayerManifest('cloud_cover_daily', 'latest', { now: Date.parse('2026-11-26T19:00:00Z'), fetchImpl });
+  assert.equal(manifest.time_quality, 'complete_daily_composite');
+  assert.equal(manifest.valid_start, '2026-11-25T00:00:00.000Z');
+  const source = await weatherLayerTileSource('cloud_cover_daily', 'latest', 4, 8, 5, { now: Date.parse('2026-11-26T19:00:00Z'), fetchImpl });
+  assert.match(source.url, /MODIS_Terra_Cloud_Fraction_Day\/default\/2026-11-25\//);
 });
 
 test('cloud cover uses the latest complete day and stretches outside native zoom', async () => {
@@ -167,7 +187,7 @@ test('cloud cover uses the latest complete day and stretches outside native zoom
   assert.equal(native.sourceSize, 256);
   const stretched = coverageTileSample({ z: 8, x: 129, y: 89 }, 6);
   assert.deepEqual(stretched, { z: 6, x: 32, y: 22, sourceX: 64, sourceY: 64, sourceSize: 64 });
-  assert.deepEqual(coverageZoomLadder(8, 0, 6), [6, 5, 4]);
+  assert.deepEqual(coverageZoomLadder(8, 0, 6), [6, 5, 4, 3, 2, 1, 0]);
   assert.equal(coverageTileSample({ z: 8, x: 0, y: -1 }, 6), null);
   assert.equal(cloudFractionPercent(102, 0, 119), 0);
   assert.equal(cloudFractionPercent(255, 0, 5), 100);

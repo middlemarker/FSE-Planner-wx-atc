@@ -19,11 +19,12 @@ export function coverageTileSample(coords, zoom, tileSize = 256) {
   };
 }
 
-// Finest native zoom first, then a few coarser zooms if that tile is missing.
+// Finest native zoom first, then every coarser zoom. A missing fine tile can
+// still be drawn from a complete parent instead of leaving a hole.
 export function coverageZoomLadder(mapZoom, minNativeZoom = 0, maxNativeZoom = mapZoom) {
   const start = Math.max(minNativeZoom, Math.min(maxNativeZoom, mapZoom));
   const zooms = [];
-  for (let zoom = start; zoom >= minNativeZoom && zooms.length < 3; zoom -= 1) zooms.push(zoom);
+  for (let zoom = start; zoom >= minNativeZoom; zoom -= 1) zooms.push(zoom);
   return zooms;
 }
 
@@ -128,14 +129,18 @@ export function coverageHatchSegments(tileX, tileY, tileSize = 256, spacing = 48
   return segments;
 }
 
+export function paintCloudAmount(pixels, index, cover, sourceAlpha = 255) {
+  const alpha = sourceAlpha / 255;
+  pixels[index] = Math.round(CLEAR_SKY[0] + (CLOUD_COVER[0] - CLEAR_SKY[0]) * cover);
+  pixels[index + 1] = Math.round(CLEAR_SKY[1] + (CLOUD_COVER[1] - CLEAR_SKY[1]) * cover);
+  pixels[index + 2] = Math.round(CLEAR_SKY[2] + (CLOUD_COVER[2] - CLEAR_SKY[2]) * cover);
+  pixels[index + 3] = Math.round((CLEAR_SKY[3] + (CLOUD_COVER[3] - CLEAR_SKY[3]) * cover) * alpha);
+}
+
 export function recolorCloudFractionPixels(pixels) {
   for (let index = 0; index < pixels.length; index += 4) {
     if (pixels[index + 3] === 0) continue;
     const cover = cloudFractionPercent(pixels[index], pixels[index + 1], pixels[index + 2]) / 100;
-    const sourceAlpha = pixels[index + 3] / 255;
-    pixels[index] = Math.round(CLEAR_SKY[0] + (CLOUD_COVER[0] - CLEAR_SKY[0]) * cover);
-    pixels[index + 1] = Math.round(CLEAR_SKY[1] + (CLOUD_COVER[1] - CLEAR_SKY[1]) * cover);
-    pixels[index + 2] = Math.round(CLEAR_SKY[2] + (CLOUD_COVER[2] - CLEAR_SKY[2]) * cover);
-    pixels[index + 3] = Math.round((CLEAR_SKY[3] + (CLOUD_COVER[3] - CLEAR_SKY[3]) * cover) * sourceAlpha);
+    paintCloudAmount(pixels, index, cover, pixels[index + 3]);
   }
 }
