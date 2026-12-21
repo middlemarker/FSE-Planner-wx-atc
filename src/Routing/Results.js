@@ -312,6 +312,8 @@ const Results = React.memo((props) => {
       sx={{
         display: props.display ? 'flex' : 'none',
         flexDirection: 'column',
+        flex: props.display ? 1 : undefined,
+        minHeight: 0,
         overflow: 'hidden'
       }}
     >
@@ -593,6 +595,8 @@ const Results = React.memo((props) => {
       <Box
         ref={resultsDiv}
         sx={{
+          flex: 1,
+          minHeight: 0,
           overflowX: "hidden",
           overflowY: "auto",
           scrollbarWidth: "thin",

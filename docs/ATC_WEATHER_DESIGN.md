@@ -241,7 +241,7 @@ When any ATC part is active:
   count as route-time ATC.
 - `ATC matching and route coverage` holds advanced controls:
   - endpoints vs every stop,
-  - tower/approach/any ATC,
+  - tower or higher, approach or higher, or any ATC. A center or approach covering the airport counts when the lower position is offline. A departure-only position does not cover the arrival.
   - minimum enroute track coverage,
   - per-leg vs itinerary measurement,
   - inferred sector geometry.

@@ -667,7 +667,10 @@ const Routing = React.memo((props) => {
         boxShadow: "0 0 20px rgba(0, 0, 0, 0.3)",
         zIndex: 1000,
         display: "flex",
-        flexDirection: "column"
+        flexDirection: "column",
+        minHeight: 0,
+        height: "100%",
+        overflow: "hidden"
       }}
     >
       <Typography

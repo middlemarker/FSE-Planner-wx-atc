@@ -174,19 +174,38 @@ function windowAt(controllers, at) {
   return null;
 }
 
+const AIRPORT_FACILITIES = {
+  tower: ['TWR', 'APP', 'CTR', 'FSS'],
+  approach: ['APP', 'CTR', 'FSS'],
+  any: ['DEL', 'GND', 'TWR', 'APP', 'CTR', 'FSS'],
+};
+
+// A higher position covers the field when the lower one is offline. A departure
+// position does not cover the arrival.
+function coversAirport(controller, service, phase) {
+  const allowed = AIRPORT_FACILITIES[service] || AIRPORT_FACILITIES.tower;
+  if (!allowed.includes(controller.facility)) return false;
+  return !(controller.facility === 'APP' && controller.callsign?.endsWith('_DEP') && phase !== 'departure');
+}
+
 export function airportCoverage(icao, coordinate, snapshot, airspace, matched, policy, phase, now, at = now) {
   if (!isFresh(snapshot?.sourceUpdatedAt, now, VATSIM_MAX_AGE_MS)) return { state: 'unknown', callsigns: [], reason: 'VATSIM snapshot missing or stale' };
   const canonical = airspace?.aliases?.[icao]?.canonicalAirportId || icao;
   const airport = airspace?.airports?.[canonical];
   // Historic FSE codes can be reused elsewhere. Require geographic agreement.
   if (!airport || distanceNm(coordinate, [airport.lon, airport.lat]) > 5) return { state: 'unknown', callsigns: [], reason: 'Airport identity unavailable or ambiguous' };
-  const qualifies = c => policy.service === 'any' ? ['DEL', 'GND', 'TWR', 'APP', 'CTR', 'FSS'].includes(c.facility) : policy.service === 'tower' ? c.facility === 'TWR' : c.facility === 'APP' && (phase === 'departure' || !c.callsign.endsWith('_DEP'));
-  const direct = (matched.airportControllers[canonical] || []).filter(qualifies).filter(c => availableAt(c, at, now));
+  const qualifies = controller => coversAirport(controller, policy.service, phase);
+  const available = controller => qualifies(controller) && availableAt(controller, at, now);
+  const direct = (matched.airportControllers[canonical] || []).filter(available);
   if (direct.length) return { state: 'covered', confidence: direct.some(c => c.online === false) && direct.every(c => c.online === false) ? 'booked' : 'mapped', callsigns: direct.map(c => c.callsign), booking: windowAt(direct, at), service: policy.service };
-  const sectors = policy.service === 'tower' ? [] : matched.sectors.filter(s =>
-    (s.confidence === 'mapped' || policy.allowInferred) && qualifies({ facility: s.facility, callsign: s.callsigns[0] }) && sectorControllers(s).some(c => availableAt(c, at, now)) && containsPoint(s.geometry, coordinate));
-  if (sectors.length) return { state: 'covered', confidence: sectors.some(s => s.confidence === 'inferred') ? 'inferred' : 'mapped', callsigns: [...new Set(sectors.flatMap(s => s.callsigns))], booking: windowAt(sectors.flatMap(sectorControllers), at), service: policy.service };
-  // No generic top-down inference: a center polygon does not establish tower service.
-  const missedBooking = (matched.airportControllers[canonical] || []).some(c => qualifies(c) && (c.bookings || []).length > 0);
+  const sectors = matched.sectors.filter(sector =>
+    (sector.confidence === 'mapped' || policy.allowInferred) && containsPoint(sector.geometry, coordinate) && sectorControllers(sector).some(available));
+  if (sectors.length) {
+    const controllers = sectors.flatMap(sector => sectorControllers(sector).filter(available));
+    const confidence = controllers.every(controller => controller.online === false) ? 'booked' : sectors.some(sector => sector.confidence === 'inferred') ? 'inferred' : 'mapped';
+    return { state: 'covered', confidence, callsigns: [...new Set(controllers.map(controller => controller.callsign).filter(Boolean))], booking: windowAt(controllers, at), service: policy.service };
+  }
+  const missedBooking = (matched.airportControllers[canonical] || []).some(controller => qualifies(controller) && (controller.bookings || []).length > 0)
+    || matched.sectors.some(sector => (sector.confidence === 'mapped' || policy.allowInferred) && containsPoint(sector.geometry, coordinate) && sectorControllers(sector).some(controller => qualifies(controller) && (controller.bookings || []).length > 0));
   return { state: 'uncovered', callsigns: [], booking: null, reason: missedBooking ? 'Booked controller is outside the estimated time' : 'No matched qualifying controller' };
 }

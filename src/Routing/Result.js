@@ -88,7 +88,7 @@ function Result({focus, setFocus, options, ...props}) {
   const hasVIP = React.useMemo(() => focus.cargos.reduce((acc, leg) => acc || leg.VIP.length > 0, false), [focus]);
 
   return (
-    <React.Fragment>
+    <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <Box
         onClick={() => setFocus(null)}
         sx={{
@@ -114,6 +114,8 @@ function Result({focus, setFocus, options, ...props}) {
       </Box>
       <EnvironmentSummary result={focus} detailed airports={options.icaodata} />
       <Box sx={{
+        flex: 1,
+        minHeight: 0,
         overflowX: "hidden",
         overflowY: "auto",
         scrollbarWidth: "thin",
@@ -370,7 +372,7 @@ function Result({focus, setFocus, options, ...props}) {
           })}
         </Timeline>
       </Box>
-    </React.Fragment>
+    </Box>
   );
 }
 

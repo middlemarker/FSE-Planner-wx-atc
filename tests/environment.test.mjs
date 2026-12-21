@@ -66,13 +66,14 @@ test('booking windows are UTC and controller text includes logon and booking', (
 test('a booking limits later coverage and can cover an airport before the controller logs on', () => {
   const booked = { callsign: 'CCCC_TWR', start: stamp, end: new Date(NOW + 30 * 60000).toISOString(), startMs: NOW, endMs: NOW + 30 * 60000 };
   const ending = environmentFixture();
+  ending.vatsim.controllers = ending.vatsim.controllers.filter(controller => controller.callsign !== 'AREA_CTR');
   ending.vatsim.bookings = [booked];
   const soon = createEvaluator(ending, airportsFixture, { arrival: 'require' }, NOW, { speed: 600 }).evaluate(['AAAA', 'CCCC']);
   const later = createEvaluator(ending, airportsFixture, { arrival: 'require' }, NOW, { speed: 60 }).evaluate(['AAAA', 'CCCC']);
   assert.equal(soon.eligible, true); assert.equal(later.eligible, false);
   assert.match(later.reasons.join(' '), /Booked controller/);
   const scheduled = environmentFixture();
-  scheduled.vatsim.controllers = scheduled.vatsim.controllers.filter(c => c.callsign !== 'CCCC_TWR');
+  scheduled.vatsim.controllers = scheduled.vatsim.controllers.filter(c => c.callsign !== 'CCCC_TWR' && c.callsign !== 'AREA_CTR');
   scheduled.vatsim.bookings = [{ ...booked, end: new Date(NOW + 3 * 3600000).toISOString(), endMs: NOW + 3 * 3600000 }];
   assert.equal(createEvaluator(scheduled, airportsFixture, { arrival: 'require' }, NOW, { speed: 60 }).evaluate(['AAAA', 'CCCC']).eligible, true);
   assert.equal(createEvaluator(scheduled, airportsFixture, { arrival: 'require', predictBookings: false }, NOW, { speed: 60 }).evaluate(['AAAA', 'CCCC']).eligible, false);
@@ -94,15 +95,41 @@ test('specific sector matching wins, broad fallback is inferred', () => {
 });
 test('endpoint scope excludes intermediate stops only when configured', () => {
   const env = environmentFixture();
+  env.vatsim.controllers = env.vatsim.controllers.filter(controller => controller.facility !== 'CTR');
   const policy = { departure: 'require', arrival: 'require', scope: 'endpoints' };
   assert.equal(createEvaluator(env, airportsFixture, policy, NOW).evaluate(['AAAA', 'BBBB', 'CCCC']).eligible, true);
   const every = createEvaluator(env, airportsFixture, { ...policy, scope: 'every-leg' }, NOW).evaluate(['AAAA', 'BBBB', 'CCCC']);
   assert.equal(every.eligible, false); assert.ok(every.reasons.some(r => r.includes('BBBB')));
 });
-test('strict requirements fail stale data; no inferred center-to-tower service', () => {
+test('strict requirements fail stale data; a center covers airports inside it', () => {
   const env = environmentFixture(); env.vatsim.controllers = [{ callsign: 'AREA_CTR', facility: 'CTR' }];
-  assert.equal(createEvaluator(env, airportsFixture, { departure: 'require' }, NOW).evaluate(['AAAA', 'CCCC']).eligible, false);
+  const covered = createEvaluator(env, airportsFixture, { departure: 'require', arrival: 'require' }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(covered.eligible, true);
+  assert.ok(covered.departures[0].callsigns.includes('AREA_CTR'));
   assert.equal(createEvaluator(env, airportsFixture, { enroute: 'require' }, NOW + 121000).evaluate(['AAAA', 'CCCC']).eligible, false);
+});
+test('approach covers an airport for a tower requirement, and a lower position does not', () => {
+  const approach = environmentFixture();
+  approach.vatsim.controllers = [{ callsign: 'AAAA_APP', facility: 'APP' }];
+  const byApproach = createEvaluator(approach, airportsFixture, { departure: 'require', arrival: 'require', service: 'tower' }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(byApproach.departures[0].state, 'covered');
+  assert.equal(byApproach.arrivals[0].state, 'uncovered');
+  const ground = environmentFixture();
+  ground.vatsim.controllers = [{ callsign: 'AAAA_GND', facility: 'GND' }];
+  assert.equal(createEvaluator(ground, airportsFixture, { departure: 'require', service: 'tower' }, NOW).evaluate(['AAAA', 'CCCC']).departures[0].state, 'uncovered');
+  const departureOnly = environmentFixture();
+  departureOnly.vatsim.controllers = [{ callsign: 'AAAA_DEP', facility: 'APP' }];
+  const dep = createEvaluator(departureOnly, airportsFixture, { departure: 'require', arrival: 'require', service: 'approach' }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(dep.departures[0].state, 'covered');
+  assert.equal(dep.arrivals[0].state, 'uncovered');
+  const inferred = environmentFixture();
+  inferred.vatsim.controllers = [{ callsign: 'AREA_N_CTR', facility: 'CTR' }];
+  assert.equal(createEvaluator(inferred, airportsFixture, { departure: 'require' }, NOW).evaluate(['AAAA', 'CCCC']).eligible, false);
+  assert.equal(createEvaluator(inferred, airportsFixture, { departure: 'require', allowInferred: true }, NOW).evaluate(['AAAA', 'CCCC']).eligible, true);
+  const bookedCenter = environmentFixture();
+  bookedCenter.vatsim.controllers = [];
+  bookedCenter.vatsim.bookings = [{ callsign: 'AREA_CTR', start: stamp, end: new Date(NOW + 3600000).toISOString(), startMs: NOW, endMs: NOW + 3600000 }];
+  assert.equal(createEvaluator(bookedCenter, airportsFixture, { departure: 'require' }, NOW).evaluate(['AAAA', 'CCCC']).departures[0].confidence, 'booked');
 });
 test('strict full coverage detects holes and inferred mappings', () => {
   const env = environmentFixture(); env.airspace.features[0].geometry.coordinates.push(rectangle(0.999, -0.5, 1.001, 0.5).coordinates[0]);
@@ -118,7 +145,9 @@ test('score does not depend on pay; strict weather rejects missing reports', () 
   assert.equal(createEvaluator(environmentFixture(), airportsFixture, { weather: 'require' }, NOW).evaluate(['AAAA', 'CCCC']).eligible, false);
 });
 test('bounded retention keeps a low-paying covered candidate', () => {
-  const evaluate = createEvaluator(environmentFixture(), airportsFixture, { arrival: 'prefer' }, NOW).evaluate;
+  const env = environmentFixture();
+  env.vatsim.controllers = env.vatsim.controllers.filter(controller => controller.facility !== 'CTR');
+  const evaluate = createEvaluator(env, airportsFixture, { arrival: 'prefer' }, NOW).evaluate;
   const routes = Array.from({ length: 20 }, (_, i) => ({ icaos: ['AAAA', 'BBBB'], pay: 1000 + i, distance: 100 }));
   const desirable = { icaos: ['AAAA', 'CCCC'], pay: 1, distance: 120 }; routes.push(desirable);
   const retained = retainCandidates(routes, 1, evaluate);

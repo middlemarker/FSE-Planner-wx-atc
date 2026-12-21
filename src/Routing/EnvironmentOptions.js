@@ -167,7 +167,7 @@ export default function EnvironmentOptions({ value, onChange, environment }) {
       {atcOn && <Section title="ATC matching and route coverage">
         {airportsOn && <>
           <Setting label="Airports"><Choices value={value.scope} options={[['endpoints', 'First and last'], ['every-leg', 'Every stop']]} onChange={next => set('scope', next)} /></Setting>
-          <Setting label="Counts as covered"><Choices value={value.service} options={[['tower', 'Tower'], ['approach', 'Approach'], ['any', 'Any ATC']]} onChange={next => set('service', next)} /></Setting>
+          <Setting label="Counts as covered" hint="Higher ATC counts"><Choices value={value.service} options={[['tower', 'Tower or higher'], ['approach', 'Approach or higher'], ['any', 'Any ATC']]} onChange={next => set('service', next)} /></Setting>
         </>}
         {value.enroute !== 'off' && <>
           <Box sx={{ px: 0.5, mb: 1 }}>

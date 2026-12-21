@@ -48,10 +48,17 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
   const atcOn = atcActive(e.policy);
   const weatherOn = e.policy?.weather && e.policy.weather !== 'off';
   const enrouteOn = e.policy?.enroute && e.policy.enroute !== 'off';
-  return <Box sx={{ mt: detailed ? 1 : 0.5, p: detailed ? 2 : 0 }}>
+  if (!detailed) return <Box sx={{ mt: 0.5 }}>
     <ConditionLine evaluation={e} />
     <WeatherHints observations={weatherOn ? e.observations : []} />
-    {detailed && <>
+  </Box>;
+  return <Box component="details" sx={{ flex: '0 1 auto', minHeight: 0, maxHeight: '40%', overflow: 'auto', background: '#fff', borderBottom: '1px solid #eee' }}>
+    <Box component="summary" sx={{ cursor: 'pointer', px: 2, py: 1, position: 'sticky', top: 0, background: '#fff', zIndex: 1 }}>
+      <Typography variant="body2">ATC and weather</Typography>
+      <ConditionLine evaluation={e} />
+    </Box>
+    <Box sx={{ px: 2, pb: 1.5 }}>
+      <WeatherHints observations={weatherOn ? e.observations : []} />
       <Typography variant="caption" display="block">Snapshot {e.snapshotTime ? new Date(e.snapshotTime).toUTCString() : 'unavailable'}</Typography>
       {enrouteOn && <Typography variant="body2">Longest uncovered gap: {e.unknown ? 'unknown' : `${e.longestGapNm.toFixed(1)} NM`}</Typography>}
       {atcOn && [...e.departures.map(v => ({ ...v, phase: 'Departure' })), ...e.arrivals.map(v => ({ ...v, phase: 'Arrival' }))].map((v, i) =>
@@ -68,6 +75,6 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
         finally { setBusy(false); }
       }}>Recheck selected route</Button>
       <Typography variant="caption" display="block">Search again to discover routes using the latest data. When a controller has a booking, coverage uses that window against cruise time to the airport.</Typography>
-    </>}
+    </Box>
   </Box>;
 }
