@@ -1,0 +1,6 @@
+---
+description: Restart the local planner after finishing a change
+alwaysApply: true
+---
+
+After a change that affects the running planner or environment API, restart it before finishing. Stop the existing listeners on ports 3000 and 8787, then run `powershell -NoProfile -ExecutionPolicy Bypass -File .\start-local.ps1`. Confirm the planner answers at http://localhost:3000 and the API at http://127.0.0.1:8787. Do not start a second copy while those ports are still held by the previous run.

@@ -20,11 +20,34 @@ import { AirportSVG } from "./Icons.js";
 import AirportIcon from "./AirportIcon.js";
 import { airportSurface, simName, wrapNb } from "../../util/utility.js"
 import { getLiveSnapshot } from "../../Environment/liveSnapshot.mjs";
-import { weatherForAirport } from "../../Environment/weather.mjs";
+import { formatVisibility, formatWind, weatherForAirport } from "../../Environment/weather.mjs";
 
-function airportMetar(icao) {
+function airportReport(icao) {
   const live = getLiveSnapshot();
-  return weatherForAirport(icao, live.weather, live.airspace?.aliases).raw || '';
+  const report = weatherForAirport(icao, live.weather, live.airspace?.aliases);
+  return report && (report.raw || report.state === 'known') ? report : null;
+}
+
+function observedClock(iso) {
+  const time = Date.parse(iso);
+  return Number.isFinite(time) ? `${new Date(time).toISOString().slice(11, 16)}Z` : '';
+}
+
+function MetarSection({ icao }) {
+  const report = airportReport(icao);
+  if (!report) return null;
+  const clock = observedClock(report.observedAt);
+  const category = report.category && report.category !== 'UNKNOWN' ? report.category : 'Category unknown';
+  const clouds = (report.clouds || []).filter(cloud => cloud.cover).map(cloud => cloud.baseFtAGL == null ? cloud.cover : `${cloud.cover} ${cloud.baseFtAGL} ft`).join(', ');
+  const sky = clouds || (report.cloudCover && report.cloudCover !== 'UNKNOWN' ? report.cloudCover : '');
+  return (
+    <Box sx={{ ...styles.popupPart, borderTop: '1px solid #eee', paddingBottom: '8px' }}>
+      <Typography variant="body2" sx={{ fontWeight: 600, margin: '0 !important' }}>METAR{clock ? ` ${clock}` : ''}</Typography>
+      <Typography variant="body2" sx={styles.popupLabel}>{[category, sky].filter(Boolean).join(' · ')}{report.state !== 'known' && report.reason ? ` · ${report.reason}` : ''}</Typography>
+      <Typography variant="body2" sx={styles.popupLabel}>Visibility {formatVisibility(report.visibility)} · Wind {formatWind(report)}</Typography>
+      {report.raw && <Typography variant="body2" sx={{ ...styles.popupLabel, overflowWrap: 'anywhere' }}>{report.raw}</Typography>}
+    </Box>
+  );
 }
 
 
@@ -128,7 +151,6 @@ function Popup(props) {
   }
 
   const lon = wrapNb(icaodata[icao].lon, 0).toFixed(4);
-  const metar = airportMetar(icao);
 
   return (
     <React.Fragment>
@@ -236,7 +258,6 @@ function Popup(props) {
       <Box sx={styles.popupPart}>
         <Typography variant="body2" sx={styles.popupLabel}>Position: {Math.abs(icaodata[icao].lat)}{icaodata[icao].lat >= 0 ? 'N' : 'S'} {Math.abs(lon)}{lon >= 0 ? 'E' : 'W'}, {icaodata[icao].elev} feet</Typography>
         <Typography variant="body2" sx={styles.popupLabel}>Runway: {icaodata[icao].runway} feet of {airportSurface(icaodata[icao].surface)}</Typography>
-        {metar && <Typography variant="body2" sx={{ ...styles.popupLabel, overflowWrap: 'anywhere' }}>METAR: {metar}</Typography>}
         { props.forsale &&
           <Typography variant="body2" sx={styles.popupLabel}>For sale: ${props.forsale.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")}</Typography>
         }
@@ -265,6 +286,7 @@ function Popup(props) {
             </React.Fragment>
         }
       </Box>
+      <MetarSection icao={icao} />
       {
         planes && Object.entries(models).map(([model, planes]) =>
           <Box sx={styles.popupPart} key={model}>
@@ -305,9 +327,9 @@ function Marker({position, size, color, sim, allJobs, ...props}) {
     }
   )
     .bindTooltip(() => {
-      const metar = airportMetar(props.icao);
+      const report = airportReport(props.icao);
       const div = document.createElement('div');
-      div.textContent = metar ? `${props.icao} ${metar}` : props.icao;
+      div.textContent = report?.raw ? `${props.icao} ${report.raw}` : props.icao;
       return div;
     }, { direction: 'top', opacity: 0.95 })
     .bindPopup(() => {

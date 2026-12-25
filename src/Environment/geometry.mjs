@@ -6,6 +6,31 @@ export function distanceNm(a, b) {
   const h = Math.sin(dlat / 2) ** 2 + Math.cos(a[1] * RAD) * Math.cos(b[1] * RAD) * Math.sin(dlon / 2) ** 2;
   return 3440.065 * 2 * Math.asin(Math.sqrt(Math.max(0, Math.min(1, h))));
 }
+const MERCATOR_LIMIT = 85.05112878;
+function mercator(lon, lat) {
+  const clamped = Math.max(-MERCATOR_LIMIT, Math.min(MERCATOR_LIMIT, lat));
+  return [lon * RAD, Math.log(Math.tan(Math.PI / 4 + clamped * RAD / 2))];
+}
+function unmercator(x, y) {
+  return [x / RAD, (2 * Math.atan(Math.exp(y)) - Math.PI / 2) / RAD];
+}
+
+/** Straight line in the same Web Mercator projection the route arrow uses. */
+export function routeLine(a, b, stepNm = 5) {
+  const total = distanceNm(a, b);
+  if (!(total > 0)) return [[wrapLon(a[0]), a[1]]];
+  const endLon = a[0] + wrapLon(b[0] - a[0]);
+  const steps = Math.max(1, Math.ceil(total / stepNm));
+  const start = mercator(a[0], a[1]);
+  const end = mercator(endLon, b[1]);
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    if (i === 0) return [wrapLon(a[0]), a[1]];
+    if (i === steps) return [wrapLon(b[0]), b[1]];
+    const t = i / steps;
+    const point = unmercator(start[0] + t * (end[0] - start[0]), start[1] + t * (end[1] - start[1]));
+    return [wrapLon(point[0]), point[1]];
+  });
+}
 export function greatCircle(a, b, stepNm = 5) {
   const total = distanceNm(a, b), steps = Math.max(1, Math.ceil(total / stepNm));
   const vector = p => [Math.cos(p[1] * RAD) * Math.cos(p[0] * RAD), Math.cos(p[1] * RAD) * Math.sin(p[0] * RAD), Math.sin(p[1] * RAD)];
@@ -60,10 +85,10 @@ function crossing(a, b, c, d) {
   return t > 0 && t < 1 && u >= 0 && u <= 1 ? t : null;
 }
 
-/** Intersect every densified chord with polygon rings; never infer full coverage from point sampling. */
+/** Intersect the drawn route line with area polygons. A segment is covered only when its midpoint is inside an area. */
 export function legCoverage(a, b, sectors) {
-  const path = greatCircle(a, b);
-  if (!path) return { totalNm: distanceNm(a, b), coveredNm: 0, longestGapNm: distanceNm(a, b), unknown: true, segments: [] };
+  const path = routeLine(a, b);
+  if (path.length < 2) return { totalNm: distanceNm(a, b), coveredNm: 0, longestGapNm: 0, unknown: false, segments: [] };
   const segments = [];
   let totalNm = 0, coveredNm = 0, gap = 0, longestGapNm = 0;
   for (let n = 1; n < path.length; n++) {

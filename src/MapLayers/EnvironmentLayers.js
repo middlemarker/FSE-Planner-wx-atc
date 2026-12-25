@@ -433,22 +433,22 @@ export default function EnvironmentLayers({ map }) {
     const hatchFill = () => {
       const svg = sectorRenderer._container;
       if (!svg) return '#777';
-      if (!svg.querySelector('#fse-booked-atc-hatch')) {
+      if (!svg.querySelector('#fse-booked-atc-hatch-v3')) {
         const ns = 'http://www.w3.org/2000/svg';
         const defs = svg.querySelector('defs') || svg.insertBefore(document.createElementNS(ns, 'defs'), svg.firstChild);
         const pattern = document.createElementNS(ns, 'pattern');
-        pattern.id = 'fse-booked-atc-hatch';
+        pattern.id = 'fse-booked-atc-hatch-v3';
         pattern.setAttribute('patternUnits', 'userSpaceOnUse');
         pattern.setAttribute('width', '8');
         pattern.setAttribute('height', '8');
         const rect = document.createElementNS(ns, 'rect');
-        rect.setAttribute('width', '8'); rect.setAttribute('height', '8'); rect.setAttribute('fill', '#777'); rect.setAttribute('fill-opacity', '0.015');
+        rect.setAttribute('width', '8'); rect.setAttribute('height', '8'); rect.setAttribute('fill', '#5c5c5c'); rect.setAttribute('fill-opacity', '0.03');
         const path = document.createElementNS(ns, 'path');
         path.setAttribute('d', 'M-2,8 l10,-10 M0,10 l10,-10');
-        path.setAttribute('stroke', '#777'); path.setAttribute('stroke-width', '1'); path.setAttribute('stroke-opacity', '0.16');
+        path.setAttribute('stroke', '#3a3a3a'); path.setAttribute('stroke-width', '1.6'); path.setAttribute('stroke-opacity', '0.55');
         pattern.appendChild(rect); pattern.appendChild(path); defs.appendChild(pattern);
       }
-      return 'url(#fse-booked-atc-hatch)';
+      return 'url(#fse-booked-atc-hatch-v3)';
     };
     const hideCoverageTip = () => {
       clearTimeout(hoverTimer); hoverTimer = null; pendingKey = ''; openKey = '';
@@ -491,8 +491,8 @@ export default function EnvironmentLayers({ map }) {
         if (!sector.geometry) continue;
         const feature = { type: 'Feature', properties: {}, geometry: displayGeometry(sector.geometry, center) };
         const bookedOnly = sectorControllers(sector).length > 0 && sectorControllers(sector).every(controller => controller.online === false);
-        const color = !fresh || bookedOnly ? '#777' : (sector.facility === 'APP' ? '#8253ad' : '#296a9c');
-        L.geoJSON(feature, { pane: 'environmentSectors', renderer: sectorRenderer, interactive: false, style: { color, fillColor: bookedOnly ? hatchFill() : color, weight: bookedOnly ? 1 : 1.5, opacity: coverageOpacity, fillOpacity: (bookedOnly ? 1 : 0.12) * coverageOpacity, dashArray: bookedOnly ? '4 6' : undefined } })
+        const color = !fresh || bookedOnly ? '#4a4a4a' : (sector.facility === 'APP' ? '#5c1496' : '#0a47b0');
+        L.geoJSON(feature, { pane: 'environmentSectors', renderer: sectorRenderer, interactive: false, style: { color, fillColor: bookedOnly ? hatchFill() : color, weight: bookedOnly ? 1.8 : 3, opacity: coverageOpacity, fillOpacity: (bookedOnly ? 1 : 0.18) * coverageOpacity, dashArray: bookedOnly ? '4 6' : undefined } })
           .addTo(sectorLayer);
       }
       if (visible.vatsim) for (const [id, controllers] of Object.entries(matched.airportControllers)) {
@@ -500,8 +500,8 @@ export default function EnvironmentLayers({ map }) {
         if (!airport) continue;
         const lon = center + wrapLon(airport.lon - center);
         const bookedOnly = controllers.length > 0 && controllers.every(controller => controller.online === false);
-        const color = !fresh || bookedOnly ? '#777' : '#067a98';
-        L.circleMarker([airport.lat, lon], { renderer, radius: 9, weight: bookedOnly ? 1 : 2, color, opacity: coverageOpacity, fill: false, dashArray: bookedOnly ? '3 4' : undefined })
+        const color = !fresh || bookedOnly ? '#4a4a4a' : '#03566f';
+        L.circleMarker([airport.lat, lon], { renderer, radius: 12, weight: bookedOnly ? 1.8 : 3, color, opacity: coverageOpacity, fill: false, dashArray: bookedOnly ? '3 4' : undefined })
           .bindTooltip(popup([id, ...controllers.map(c => formatController(c, now))]))
           .bindPopup(popup([`${id} · ${airport.name || 'Airport ATC'}`, bookedOnly ? 'Booked future coverage, not online now' : null, ...controllers.map(c => formatController(c, now)), snapshot.vatsim?.sourceUpdatedAt, fresh ? 'Online at snapshot time' : 'Stale snapshot']))
           .addTo(sectorLayer);

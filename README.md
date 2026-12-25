@@ -150,11 +150,13 @@ To prefetch/update geometry explicitly, run `npm.cmd run environment:airspace`.
 * Endpoint requirements can apply to the itinerary endpoints or every takeoff and
   landing, including inserted stops. En-route percentage can apply to each leg or
   the itinerary. Empty and appended destination legs are included.
-* The coverage model is a direct great-circle track densified at intervals no longer
-  than 5 NM, with boundary intersections on those chords. It handles polygon holes,
+* The coverage model follows the route line drawn on the map, densified at intervals
+  no longer than 5 NM, with boundary intersections on those chords. It handles polygon holes,
   overlapping sectors, MultiPolygons, and antimeridian crossings. Full coverage is
-  relative to this horizontal model; it does not verify altitude-specific ownership,
-  SID/STAR/airway routing, or a controller remaining online until arrival.
+  relative to this horizontal model; it does not verify altitude-specific ownership
+  or SID/STAR/airway routing. A controller who is online stays counted for the route.
+  An offline booking covers only its window. A departure requirement uses the next
+  qualifying booking within 48 hours when the origin is not covered at search time.
 * Exact dataset position matches are mapped. Broad callsign-prefix fallbacks are
   inferred, drawn dashed, and excluded from strict checks unless explicitly enabled.
   Center polygons do not automatically establish tower service. ATIS and observers

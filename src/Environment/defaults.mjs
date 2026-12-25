@@ -15,18 +15,6 @@ export const WEATHER_BASES = [
   { id: 5000, label: 'At least 5,000 ft' },
   { id: 10000, label: 'At least 10,000 ft' },
 ];
-export const WEATHER_PRESETS = [
-  { label: 'VFR', ...DEFAULT_WEATHER_TARGET },
-  { label: 'VFR clear', categoryFrom: 'VFR', categoryTo: 'VFR', category: 'VFR', coverFrom: 'CLR', coverTo: 'FEW', cover: 'FEW', baseFt: 5000 },
-  { label: 'MVFR+', categoryFrom: 'VFR', categoryTo: 'MVFR', category: 'MVFR', coverFrom: 'CLR', coverTo: 'BKN', cover: 'BKN', baseFt: 1000 },
-];
-export const WEATHER_PROFILES = [
-  { label: 'Clear VFR', categoryFrom: 'VFR', categoryTo: 'VFR', category: 'VFR', coverFrom: 'CLR', coverTo: 'FEW', cover: 'FEW', baseFt: 5000 },
-  { label: 'VFR', ...DEFAULT_WEATHER_TARGET },
-  { label: 'MVFR', categoryFrom: 'MVFR', categoryTo: 'MVFR', category: 'MVFR', coverFrom: 'SCT', coverTo: 'BKN', cover: 'BKN', baseFt: 1000 },
-  { label: 'IFR', categoryFrom: 'IFR', categoryTo: 'IFR', category: 'IFR', coverFrom: 'BKN', coverTo: 'OVC', cover: 'OVC', baseFt: 0 },
-  { label: 'LIFR', categoryFrom: 'LIFR', categoryTo: 'LIFR', category: 'LIFR', coverFrom: 'OVC', coverTo: 'OVC', cover: 'OVC', baseFt: 0 },
-];
 export const WEATHER_SOURCES = [
   { id: 'auto', label: 'Auto', hint: 'AWC plus NOAA cycle backup' },
   { id: 'awc', label: 'AWC', hint: 'NOAA Aviation Weather Center' },

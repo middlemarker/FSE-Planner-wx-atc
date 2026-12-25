@@ -121,15 +121,13 @@ Weather target fields:
 - `baseFt`: minimum acceptable ceiling. `0` means any ceiling.
 - `category` and `cover`: compatibility fields for older policy and tests.
 
-The route finder UI has two layers:
+The route finder asks for an ideal range at the origin and, when chosen, a separate range at the destination:
 
-- A high-level `General preference` slider from `Clear VFR` through `LIFR`.
-  This writes a complete target preset.
-- Advanced target controls below it:
-  - flight category range,
-  - ideal cloud cover range,
-  - minimum ceiling,
-  - optional separate arrival target.
+- Flight category range, from VFR through LIFR.
+- Cloud-cover range, from clear through overcast.
+- Ceiling, kept separate so it does not relabel the category.
+
+Category and cloud cover are edited on their own sliders. Suggestion buttons set both ranges together and stay highlighted only while both ranges still match.
 
 Important: cloud cover is no longer "no worse than". It is an ideal range.
 For example, a user can explicitly prefer `BKN-OVC` rather than treating
@@ -213,7 +211,7 @@ The Weather card now shows:
 - Last update time and loaded source text.
 - Manual `Update weather` button.
 - `Use in routes`: Ignore / Prefer / Require.
-- `Weather target` disclosure section for target controls.
+- `Ideal weather` for the origin and destination category and cloud ranges.
 
 There is no visible automatic update cadence. The provider no longer runs a
 recurring refresh timer. Live data refreshes on:
@@ -244,6 +242,7 @@ When any ATC part is active:
   - tower or higher, approach or higher, or any ATC. A center or approach covering the airport counts when the lower position is offline. A departure-only position does not cover the arrival.
   - minimum enroute track coverage,
   - per-leg vs itinerary measurement,
+  - every route leg, including a leg that ends at an intermediate airport. Coverage is the share of that drawn route line inside an active approach, center, or flight-service area. The final leg is not a substitute for the earlier ones.
   - inferred sector geometry.
 
 ## VATSIM Bookings
@@ -259,10 +258,15 @@ times are UTC.
 - `online: false`
 - `bookings: [...]`
 
-`availableAt()` and `availableDuring()` allow booked controllers to count
-only inside their booking window. Online controllers with no bookings count
-now. Online controllers with bookings count inside booking windows and near
-the current time.
+A controller who is online covers the airport for the route. A published
+booking does not remove that coverage. An offline controller counts only
+inside a booking window.
+
+When departure ATC is in use and the origin is not covered at search time,
+the route clock moves to the next qualifying booking within 48 hours. The
+departure is planned for that session instead of being rejected as outside
+the estimated time. Airports with no controller and no booking still fail a
+departure requirement.
 
 `evaluate.mjs` respects `predictBookings`:
 

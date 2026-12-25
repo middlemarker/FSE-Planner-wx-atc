@@ -97,20 +97,16 @@ export function formatController(controller, now = Date.now()) {
   return parts.join(' · ');
 }
 
-export function availableAt(controller, at, now) {
-  const windows = controller.bookings || [];
+export function availableAt(controller, at) {
   const online = controller.online !== false;
-  if (!windows.length) return online;
-  if (windows.some(w => at >= w.startMs && at <= w.endMs)) return true;
-  return online && Math.abs(at - now) <= 60000;
+  if (online) return true;
+  return (controller.bookings || []).some(window => at >= window.startMs && at <= window.endMs);
 }
 
-export function availableDuring(controller, start, end, now) {
-  const windows = controller.bookings || [];
+export function availableDuring(controller, start, end) {
   const online = controller.online !== false;
-  if (!windows.length) return online;
-  if (windows.some(w => w.startMs < end && w.endMs > start)) return true;
-  return online && start <= now + 60000 && end >= now - 60000;
+  if (online) return true;
+  return (controller.bookings || []).some(window => window.startMs < end && window.endMs > start);
 }
 
 export function sectorControllers(sector) {
@@ -195,7 +191,7 @@ export function airportCoverage(icao, coordinate, snapshot, airspace, matched, p
   // Historic FSE codes can be reused elsewhere. Require geographic agreement.
   if (!airport || distanceNm(coordinate, [airport.lon, airport.lat]) > 5) return { state: 'unknown', callsigns: [], reason: 'Airport identity unavailable or ambiguous' };
   const qualifies = controller => coversAirport(controller, policy.service, phase);
-  const available = controller => qualifies(controller) && availableAt(controller, at, now);
+  const available = controller => qualifies(controller) && availableAt(controller, at);
   const direct = (matched.airportControllers[canonical] || []).filter(available);
   if (direct.length) return { state: 'covered', confidence: direct.some(c => c.online === false) && direct.every(c => c.online === false) ? 'booked' : 'mapped', callsigns: direct.map(c => c.callsign), booking: windowAt(direct, at), service: policy.service };
   const sectors = matched.sectors.filter(sector =>
@@ -208,4 +204,34 @@ export function airportCoverage(icao, coordinate, snapshot, airspace, matched, p
   const missedBooking = (matched.airportControllers[canonical] || []).some(controller => qualifies(controller) && (controller.bookings || []).length > 0)
     || matched.sectors.some(sector => (sector.confidence === 'mapped' || policy.allowInferred) && containsPoint(sector.geometry, coordinate) && sectorControllers(sector).some(controller => qualifies(controller) && (controller.bookings || []).length > 0));
   return { state: 'uncovered', callsigns: [], booking: null, reason: missedBooking ? 'Booked controller is outside the estimated time' : 'No matched qualifying controller' };
+}
+
+const STAFFING_HORIZON_MS = 48 * 3600000;
+
+function qualifyingControllers(icao, coordinate, airspace, matched, policy, phase) {
+  const canonical = airspace?.aliases?.[icao]?.canonicalAirportId || icao;
+  const airport = airspace?.airports?.[canonical];
+  if (!airport || distanceNm(coordinate, [airport.lon, airport.lat]) > 5) return [];
+  const qualifies = controller => coversAirport(controller, policy.service, phase);
+  const direct = (matched.airportControllers[canonical] || []).filter(qualifies);
+  const fromSectors = matched.sectors
+    .filter(sector => (sector.confidence === 'mapped' || policy.allowInferred) && containsPoint(sector.geometry, coordinate))
+    .flatMap(sector => sectorControllers(sector).filter(qualifies));
+  return [...direct, ...fromSectors];
+}
+
+/** Earliest time at or after `after` when a booked controller covers the airport, within the downloaded booking horizon. */
+export function nextStaffedAt(icao, coordinate, airspace, matched, policy, phase, after) {
+  if (!coordinate) return null;
+  const times = [];
+  for (const controller of qualifyingControllers(icao, coordinate, airspace, matched, policy, phase)) {
+    if (controller.online !== false) return after;
+    for (const window of controller.bookings || []) {
+      if (window.endMs <= after) continue;
+      const start = Math.max(window.startMs, after);
+      if (start - after > STAFFING_HORIZON_MS) continue;
+      times.push(start);
+    }
+  }
+  return times.length ? Math.min(...times) : null;
 }

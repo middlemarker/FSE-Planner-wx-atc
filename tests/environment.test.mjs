@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeMetar, flightCategory, visibilitySM, judgeWeather, formatVisibility, formatWind, parseRawMetar } from '../src/Environment/weather.mjs';
 import { normalizePolicy } from '../src/Environment/defaults.mjs';
-import { legCoverage, containsPoint } from '../src/Environment/geometry.mjs';
+import { legCoverage, containsPoint, routeLine } from '../src/Environment/geometry.mjs';
 import { normalizeVatsim, normalizeBookings, matchControllers, buildAirspace, validGeometry, formatController } from '../src/Environment/vatsim.mjs';
 import { createEvaluator, retainCandidates } from '../src/Environment/evaluate.mjs';
 
@@ -63,21 +63,34 @@ test('booking windows are UTC and controller text includes logon and booking', (
   const text = formatController({ callsign: 'AAAA_TWR', facility: 'TWR', frequency: '118.700', name: 'Tower', logonTime: stamp, online: true, bookings: parsed }, NOW);
   assert.match(text, /AAAA_TWR · TWR · 118\.700 · Tower · on since 18:00Z · booked 18:00Z–19:00Z/);
 });
-test('a booking limits later coverage and can cover an airport before the controller logs on', () => {
+test('an online controller keeps coverage, and a future booking plans the departure', () => {
   const booked = { callsign: 'CCCC_TWR', start: stamp, end: new Date(NOW + 30 * 60000).toISOString(), startMs: NOW, endMs: NOW + 30 * 60000 };
   const ending = environmentFixture();
   ending.vatsim.controllers = ending.vatsim.controllers.filter(controller => controller.callsign !== 'AREA_CTR');
   ending.vatsim.bookings = [booked];
   const soon = createEvaluator(ending, airportsFixture, { arrival: 'require' }, NOW, { speed: 600 }).evaluate(['AAAA', 'CCCC']);
   const later = createEvaluator(ending, airportsFixture, { arrival: 'require' }, NOW, { speed: 60 }).evaluate(['AAAA', 'CCCC']);
-  assert.equal(soon.eligible, true); assert.equal(later.eligible, false);
-  assert.match(later.reasons.join(' '), /Booked controller/);
+  assert.equal(soon.eligible, true);
+  assert.equal(later.eligible, true);
   const scheduled = environmentFixture();
   scheduled.vatsim.controllers = scheduled.vatsim.controllers.filter(c => c.callsign !== 'CCCC_TWR' && c.callsign !== 'AREA_CTR');
   scheduled.vatsim.bookings = [{ ...booked, end: new Date(NOW + 3 * 3600000).toISOString(), endMs: NOW + 3 * 3600000 }];
   assert.equal(createEvaluator(scheduled, airportsFixture, { arrival: 'require' }, NOW, { speed: 60 }).evaluate(['AAAA', 'CCCC']).eligible, true);
   assert.equal(createEvaluator(scheduled, airportsFixture, { arrival: 'require', predictBookings: false }, NOW, { speed: 60 }).evaluate(['AAAA', 'CCCC']).eligible, false);
   assert.equal(matchControllers(scheduled.vatsim, scheduled.airspace).airportControllers.CCCC[0].online, false);
+  const deferred = environmentFixture();
+  deferred.vatsim.controllers = deferred.vatsim.controllers.filter(c => c.callsign !== 'AAAA_TWR' && c.callsign !== 'AREA_CTR');
+  deferred.vatsim.bookings = [{ callsign: 'AAAA_TWR', start: new Date(NOW + 2 * 3600000).toISOString(), end: new Date(NOW + 4 * 3600000).toISOString(), startMs: NOW + 2 * 3600000, endMs: NOW + 4 * 3600000 }];
+  const planned = createEvaluator(deferred, airportsFixture, { departure: 'require' }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(planned.eligible, true);
+  assert.equal(planned.departures[0].confidence, 'booked');
+  assert.equal(Date.parse(planned.departures[0].at), NOW + 2 * 3600000);
+  const empty = environmentFixture();
+  empty.vatsim.controllers = [];
+  empty.vatsim.bookings = [];
+  const uncovered = createEvaluator(empty, airportsFixture, { departure: 'require' }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(uncovered.eligible, false);
+  assert.match(uncovered.reasons.join(' '), /No matched qualifying controller/);
 });
 test('controller normalization excludes observers, treats DEP as APP and RMP as GND', () => {
   const feed = normalizeVatsim({ general: { update_timestamp: stamp }, controllers: [
@@ -266,6 +279,24 @@ test('NOAA cycle text parses visibility, clouds and an exact station without coo
   assert.equal(createEvaluator(env, airportsFixture, { weather: 'require', categories: ['VFR'] }, NOW).evaluate(['AAAA', 'CCCC']).eligible, true);
 });
 
+test('enroute coverage follows every drawn leg through the areas, not only the final hop', () => {
+  const sector = rectangle(0.2, -1, 1.2, 1);
+  const line = legCoverage([0, 0], [2, 0], [{ geometry: sector }]);
+  for (const segment of line.segments) {
+    const mid = [(segment.from[0] + segment.to[0]) / 2, (segment.from[1] + segment.to[1]) / 2];
+    assert.equal(segment.covered, containsPoint(sector, mid));
+  }
+  assert.ok(routeLine([0, 60], [20, 70]).length > 2);
+  const airports = { AAAA: { c: [0, 0] }, BBBB: { c: [1, 0] }, CCCC: { c: [2, 0] } };
+  const env = environmentFixture();
+  env.airspace.features[0].geometry = sector;
+  const via = createEvaluator(env, airports, { enroute: 'prefer' }, NOW).evaluate(['AAAA', 'BBBB', 'CCCC']);
+  const destinationOnly = via.legs[via.legs.length - 1].coveredNm / via.legs[via.legs.length - 1].totalNm;
+  assert.equal(via.legs.length, 2);
+  assert.ok(via.legs[0].coveredNm / via.legs[0].totalNm > destinationOnly);
+  assert.ok(Math.abs(via.fraction - destinationOnly) > 0.2);
+  assert.ok(Math.abs(via.fraction - 0.5) < 0.05);
+});
 test('scope compares per-leg minimum independently of whole-itinerary percentage', () => {
   const env = environmentFixture(); env.airspace.features[0].geometry = rectangle(-1, -1, 1.6, 1);
   const p = { enroute: 'require', minimumCoverage: 75 };

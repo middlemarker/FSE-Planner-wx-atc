@@ -10,6 +10,13 @@ function skyColor(observation) {
   return CATEGORY_COLORS[observation.state === 'known' ? observation.category : 'UNKNOWN'];
 }
 
+function trackLegs(evaluation) {
+  return (evaluation.legs || []).map(leg => {
+    const ratio = leg.totalNm > 0 && !leg.unknown ? `${Math.round(100 * leg.coveredNm / leg.totalNm)}%` : 'unknown';
+    return `${leg.from}→${leg.to} ${ratio}`;
+  }).join(' · ');
+}
+
 function ConditionLine({ evaluation }) {
   const policy = evaluation.policy || {};
   const atcOn = atcActive(policy);
@@ -48,8 +55,10 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
   const atcOn = atcActive(e.policy);
   const weatherOn = e.policy?.weather && e.policy.weather !== 'off';
   const enrouteOn = e.policy?.enroute && e.policy.enroute !== 'off';
+  const legs = enrouteOn ? trackLegs(e) : '';
   if (!detailed) return <Box sx={{ mt: 0.5 }}>
     <ConditionLine evaluation={e} />
+    {legs && e.legs?.length > 1 && <Typography variant="caption" display="block">{legs}</Typography>}
     <WeatherHints observations={weatherOn ? e.observations : []} />
   </Box>;
   return <Box component="details" sx={{ flex: '0 1 auto', minHeight: 0, maxHeight: '40%', overflow: 'auto', background: '#fff', borderBottom: '1px solid #eee' }}>
@@ -60,6 +69,7 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
     <Box sx={{ px: 2, pb: 1.5 }}>
       <WeatherHints observations={weatherOn ? e.observations : []} />
       <Typography variant="caption" display="block">Snapshot {e.snapshotTime ? new Date(e.snapshotTime).toUTCString() : 'unavailable'}</Typography>
+      {enrouteOn && <Typography variant="body2">Track by leg: {legs || 'none'}</Typography>}
       {enrouteOn && <Typography variant="body2">Longest uncovered gap: {e.unknown ? 'unknown' : `${e.longestGapNm.toFixed(1)} NM`}</Typography>}
       {atcOn && [...e.departures.map(v => ({ ...v, phase: 'Departure' })), ...e.arrivals.map(v => ({ ...v, phase: 'Arrival' }))].map((v, i) =>
         <Typography key={i} variant="body2">{v.phase} {v.icao}: {v.state}{v.callsigns?.length ? ` (${v.callsigns.join(', ')})` : ''}{v.confidence === 'inferred' ? ' — inferred' : ''}{v.confidence === 'booked' ? ' — booked' : ''}{v.booking ? ` · booking ${formatUtc(v.booking.start, Date.parse(v.at || e.evaluatedAt))}–${formatUtc(v.booking.end, Date.parse(v.at || e.evaluatedAt))}` : ''}</Typography>)}

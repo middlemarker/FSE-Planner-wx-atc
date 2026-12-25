@@ -1,5 +1,5 @@
 import { normalizePolicy, isFresh, VATSIM_MAX_AGE_MS } from './defaults.mjs';
-import { airportCoverage, availableAt, availableDuring, matchControllers, sectorControllers } from './vatsim.mjs';
+import { airportCoverage, availableAt, availableDuring, matchControllers, nextStaffedAt, sectorControllers } from './vatsim.mjs';
 import { legCoverage, distanceNm } from './geometry.mjs';
 import { weatherForAirport, judgeWeather } from './weather.mjs';
 
@@ -40,7 +40,7 @@ export function createEvaluator(environment, src, inputPolicy, now = Date.now(),
     if (!legCache.has(key)) {
       const a = coordinate(from), b = coordinate(to);
       const durationMs = hoursBetween(from, to, legSpeed) * 3600000;
-      const active = sectors.filter(s => sectorControllers(s).some(c => durationMs > 0 ? availableDuring(c, departAt, departAt + durationMs, now) : availableAt(c, departAt, now)));
+      const active = sectors.filter(s => sectorControllers(s).some(c => durationMs > 0 ? availableDuring(c, departAt, departAt + durationMs) : availableAt(c, departAt)));
       const usable = fresh && airspace?.features?.length && a && b;
       const value = usable ? legCoverage(a, b, active) : { totalNm: a && b ? distanceNm(a, b) : 0, coveredNm: 0, longestGapNm: 0, unknown: true, segments: [] };
       legCache.set(key, value);
@@ -53,7 +53,15 @@ export function createEvaluator(environment, src, inputPolicy, now = Date.now(),
     const reasons = [], legs = [], departures = [], arrivals = [], observations = [];
     const legSpeed = Number(speedOverride) > 0 ? Number(speedOverride) : speed;
     if (icaos.length < 2) return { eligible: false, coverageScore: 0, weatherScore: 0, routeScore: 0, reasons: ['Route has no legs'] };
-    const times = [now];
+    let departAt = now;
+    if (policy.predictBookings && policy.departure !== 'off' && coordinate(icaos[0])) {
+      const immediate = endpoint(icaos[0], 'departure', now);
+      if (immediate.state === 'uncovered') {
+        const next = nextStaffedAt(icaos[0], coordinate(icaos[0]), airspace, matched, policy, 'departure', now);
+        if (next && next > now) departAt = next;
+      }
+    }
+    const times = [departAt];
     for (let i = 1; i < icaos.length; i++) times.push(times[i - 1] + hoursBetween(icaos[i - 1], icaos[i], legSpeed) * 3600000);
     const depPoints = policy.scope === 'every-leg' ? icaos.slice(0, -1).map((icao, i) => ({ icao, at: times[i] })) : [{ icao: icaos[0], at: times[0] }];
     const arrPoints = policy.scope === 'every-leg' ? icaos.slice(1).map((icao, i) => ({ icao, at: times[i + 1] })) : [{ icao: icaos[icaos.length - 1], at: times[times.length - 1] }];

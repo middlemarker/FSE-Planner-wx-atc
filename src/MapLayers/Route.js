@@ -46,7 +46,8 @@ function Route(props) {
     legs[key].flight.pay += route.cargos[i-1].VIP.reduce((acc, elm) => acc + elm.pay, 0);
   }
 
-  // Add jobs to map
+  // Add jobs to map. Unwrap each leg the same way as the coverage overlay so the arrow is the measured line.
+  const mapCenter = Number(s.display.map.center) || 0;
   const legsKeys = Object.keys(legs);
   for (i = 0; i < legsKeys.length; i++) {
     const [fr, to] = legsKeys[i].split('-');
@@ -56,8 +57,10 @@ function Route(props) {
     // Ensure only one line for both way legs
     if (rleg && fr > to) { continue; }
 
+    const fromLon = mapCenter + wrapLon(props.options.icaodata[fr].lon - mapCenter);
+    const toLon = fromLon + wrapLon(props.options.icaodata[to].lon - fromLon);
     Job({
-      positions: [[props.options.icaodata[fr].lat, props.options.icaodata[fr].lon], [props.options.icaodata[to].lat, props.options.icaodata[to].lon]],
+      positions: [[props.options.icaodata[fr].lat, fromLon], [props.options.icaodata[to].lat, toLon]],
       color: s.display.legs.colors.flight,
       highlight: s.display.legs.colors.highlight,
       weight: parseFloat(s.display.legs.weights.flight),
