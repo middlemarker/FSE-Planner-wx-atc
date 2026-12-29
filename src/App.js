@@ -109,7 +109,8 @@ const defaultSettings = {
     approachLength: 10,
     memory: 'normal',
     pdfImage: null,
-    returnLeg: false
+    returnLeg: false,
+    avoidReturnLegs: false
   },
   update: {
     direction: 'from',

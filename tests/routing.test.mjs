@@ -53,6 +53,21 @@ test('every emitted leg respects aircraft range, including final completion', ()
   for (const r of result.results) for (let i = 1; i < r.icaos.length; i++) assert.ok(Math.round(distanceNm(data.src[r.icaos[i - 1]].c, data.src[r.icaos[i]].c)) <= 65);
 });
 
+test('avoid return drops an immediate out-and-back and keeps a longer loop', () => {
+  const data = input({ loop: true });
+  data.src.BBBB.j = new Map([
+    ['AAAA', { distance: Math.round(distanceNm(data.src.BBBB.c, data.src.AAAA.c)), direction: 270, cargos: { TripOnly: [{ from: 'BBBB', to: 'AAAA', pax: 1, kg: 77, pay: 80, id: 'BA' }], VIP: [] } }],
+    ['CCCC', data.src.BBBB.j.get('CCCC')],
+  ]);
+  const open = runSearch(structuredClone(data), { geo }).results.map(r => r.icaos.join('-'));
+  assert.ok(open.some(route => route.includes('AAAA-BBBB-AAAA')));
+  data.options.avoidReturn = true;
+  const closed = runSearch(structuredClone(data), { geo }).results.map(r => r.icaos.join('-'));
+  assert.ok(closed.length);
+  assert.ok(closed.every(route => !route.split('-').some((icao, index, list) => index >= 2 && icao === list[index - 2])));
+  assert.ok(closed.some(route => route.includes('AAAA-BBBB-CCCC')));
+});
+
 test('environment filters keep routes that meet the selected ATC and weather', () => {
   const covered = { state: 'covered', confidence: 'mapped' };
   const booked = { state: 'covered', confidence: 'booked' };

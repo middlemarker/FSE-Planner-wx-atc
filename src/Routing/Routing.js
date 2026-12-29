@@ -100,6 +100,7 @@ const Routing = React.memo((props) => {
   const [memory, setMemory] = React.useState(props.options.settings.routeFinder.memory);
   const [jobsType, setJobsType] = React.useState(props.options.settings.routeFinder.jobsType);
   const [loop, setLoop] = React.useState(props.options.settings.routeFinder.returnLeg);
+  const [avoidReturn, setAvoidReturn] = React.useState(!!props.options.settings.routeFinder.avoidReturnLegs);
   const [type, setType] = React.useState('rent');
   const [minLoad, setMinLoad] = React.useState(props.options.settings.routeFinder.minLoad);
   const [maxBadLegs, setMaxBadLegs] = React.useState(props.options.settings.routeFinder.maxBadLegs);
@@ -583,7 +584,8 @@ const Routing = React.memo((props) => {
           maxStops: maxStops,
           maxEmptyLeg: maxEmptyLeg,
           model: model,
-          resultLimit: resultLimit
+          resultLimit: resultLimit,
+          avoidReturn: avoidReturn
         },
         maxHops: maxHops,
         maxBadLegs: parseInt(maxBadLegs, 10)
@@ -1061,6 +1063,14 @@ const Routing = React.memo((props) => {
               }
             </React.Fragment>
           }
+
+          <Tooltip title="Skip a leg that flies straight back to the airport just left. A longer route home, such as A → B → C → A, is still allowed.">
+            <FormControlLabel
+              control={<Switch checked={avoidReturn} onChange={evt => setAvoidReturn(evt.target.checked)} />}
+              label="Avoid out-and-back legs (A → B → A)"
+              sx={styles.formLabel}
+            />
+          </Tooltip>
 
           {!moreSettings &&
             <Typography

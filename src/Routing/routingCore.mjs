@@ -249,6 +249,11 @@ function getLegStopsReverse(fr, to, src, maxPax, maxCargo, maxKg, maxStops) {
   return routes;
 }
 
+function returnsImmediately(icaos) {
+  for (let i = 2; i < icaos.length; i++) if (icaos[i] === icaos[i - 2]) return true;
+  return false;
+}
+
 function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea, badLegsCount, closeIcaosCache, progressStep = null) {
   // Stop when reached max iterations
   if (hop === 0) {
@@ -281,6 +286,7 @@ function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea,
 
       // If looping, only consider the same destination as before
       if (restrictNextHop && restrictNextHop !== to) { continue; }
+      if (options.avoidReturn && legHistory.length && to === legHistory[legHistory.length - 1]) continue;
 
       // Do not consider destination if not within the plane range
       if (j.distance > options.range) { continue; }
@@ -354,6 +360,7 @@ function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea,
         for (const legStop of legStops) {
           // Do not include a route if it loops over an airport included via a stop
           if (newRoute.icaos.filter(icao => legStop.icaos.includes(icao)).length) { continue; }
+          if (options.avoidReturn && returnsImmediately([icao, ...legStop.icaos, ...newRoute.icaos])) continue;
           let remainDist = j.distance;
           if (legStop.icaos.length) {
             remainDist = dist(legStop.icaos[legStop.icaos.length-1], to, src);
@@ -368,6 +375,7 @@ function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea,
         for (const legStop of legStopsReverse) {
           // Do not include a route if it loops over an airport included via a stop
           if (newRoute.icaos.filter(icao => legStop.icaos.includes(icao)).length) { continue; }
+          if (options.avoidReturn && returnsImmediately([icao, ...legStop.icaos, ...newRoute.icaos])) continue;
           let remainDist = j.distance;
           remainDist = dist(icao, legStop.icaos[0], src);
           routes.push({
@@ -395,6 +403,7 @@ function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea,
 
       // If looping, only consider the same destination as before
       if (restrictNextHop && restrictNextHop !== i) { continue; }
+      if (options.avoidReturn && legHistory.length && i === legHistory[legHistory.length - 1]) continue;
 
       // If there are jobs between the two airports, abort because it was already done
       if (src[icao].j && src[icao].j.get(i)) { continue; }
@@ -404,6 +413,7 @@ function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea,
 
       // Append routes to result
       for (const newRoute of newRoutes) {
+        if (options.avoidReturn && returnsImmediately([icao, ...newRoute.icaos])) continue;
         routes.push({
           icaos: [icao, ...newRoute.icaos],
           cargos: [{TripOnly: [], VIP: []}, ...newRoute.cargos],
@@ -577,6 +587,7 @@ function search() {
 
   // Validate every actual leg after inserted stops and final destination completion.
   allResults = allResults.filter(r => r.icaos.slice(1).every((to, i) => dist(r.icaos[i], to, data.src) <= data.options.range));
+  if (options.avoidReturn) allResults = allResults.filter(r => !returnsImmediately(r.icaos));
   if (evaluator) allResults = allResults.filter(r => {
     const evaluation = evaluator.evaluate(r.icaos);
     if (!evaluation.eligible) {

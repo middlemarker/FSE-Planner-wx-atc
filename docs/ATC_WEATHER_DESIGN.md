@@ -329,6 +329,10 @@ departure and arrival are covered or live. Weather filters are minimum score,
 departure and arrival category, and on-target observations. A blank field
 keeps every route. These filters apply to the stops the search evaluated.
 
+Route search can also skip an immediate out-and-back. `avoidReturn` drops a
+leg that returns to the airport just left, including a destination appended
+as `A → B → A`. A longer return to the start remains available.
+
 ## Environmental Exclusions
 
 Rejected completed candidates are now summarized in a compact disclosure
