@@ -92,6 +92,41 @@ test('an online controller keeps coverage, and a future booking plans the depart
   assert.equal(uncovered.eligible, false);
   assert.match(uncovered.reasons.join(' '), /No matched qualifying controller/);
 });
+test('a booking covers enroute and arrival only while the airplane is there', () => {
+  const hour = 3600000;
+  const booking = (callsign, startH, endH) => ({ callsign, start: new Date(NOW + startH * hour).toISOString(), end: new Date(NOW + endH * hour).toISOString(), startMs: NOW + startH * hour, endMs: NOW + endH * hour });
+  const offline = (bookings, features) => {
+    const env = environmentFixture();
+    env.vatsim.controllers = [];
+    env.vatsim.bookings = bookings;
+    if (features) env.airspace.features = features;
+    return env;
+  };
+  const whole = offline([booking('AREA_CTR', 0, 0.5)]);
+  const early = createEvaluator(whole, airportsFixture, { enroute: 'prefer' }, NOW, { speed: 120 }).evaluate(['AAAA', 'CCCC']);
+  assert.ok(Math.abs(early.fraction - 0.5) < 0.08, `early fraction ${early.fraction}`);
+  const lateWindow = offline([booking('AREA_CTR', 0.75, 2)]);
+  const late = createEvaluator(lateWindow, airportsFixture, { enroute: 'prefer' }, NOW, { speed: 120 }).evaluate(['AAAA', 'CCCC']);
+  assert.ok(Math.abs(late.fraction - 0.25) < 0.08, `late fraction ${late.fraction}`);
+  assert.ok(late.fraction < 0.5);
+  const secondHalf = offline([booking('AREA_CTR', 0, 0.5)], [sector(rectangle(1, -1, 3, 1))]);
+  const missed = createEvaluator(secondHalf, airportsFixture, { enroute: 'prefer' }, NOW, { speed: 120 }).evaluate(['AAAA', 'CCCC']);
+  assert.ok(missed.fraction < 0.08, `missed fraction ${missed.fraction}`);
+  const arrival = offline([booking('CCCC_TWR', 2, 4)]);
+  const atDefaultSpeed = createEvaluator(arrival, airportsFixture, { arrival: 'require' }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(atDefaultSpeed.policy.planningSpeedKt, 300);
+  assert.equal(atDefaultSpeed.eligible, false);
+  assert.match(atDefaultSpeed.reasons.join(' '), /outside the estimated time/);
+  const slowEnough = createEvaluator(arrival, airportsFixture, { arrival: 'require', planningSpeedKt: 40 }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(slowEnough.eligible, true);
+  assert.equal(slowEnough.arrivals[0].confidence, 'booked');
+  const shared = offline([booking('AREA_CTR', 2, 3)]);
+  const waitsThenMisses = createEvaluator(shared, airportsFixture, { departure: 'require', arrival: 'require', planningSpeedKt: 40 }, NOW).evaluate(['AAAA', 'CCCC']);
+  assert.equal(waitsThenMisses.departures[0].state, 'covered');
+  assert.equal(waitsThenMisses.arrivals[0].state, 'uncovered');
+  assert.equal(normalizePolicy({ planningSpeedKt: 12 }).planningSpeedKt, 40);
+  assert.equal(normalizePolicy({}).planningSpeedKt, 300);
+});
 test('controller normalization excludes observers, treats DEP as APP and RMP as GND', () => {
   const feed = normalizeVatsim({ general: { update_timestamp: stamp }, controllers: [
     { callsign: 'AAAA_OBS', facility: 0 }, { callsign: 'AAAA_DEP', facility: 5 }, { callsign: 'AAAA_RMP', facility: 3 }, { callsign: 'AAAA_ATIS', facility: 4 },

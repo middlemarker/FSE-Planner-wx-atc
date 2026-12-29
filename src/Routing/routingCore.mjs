@@ -3,7 +3,7 @@ import { activePolicy } from '../Environment/defaults.mjs';
 
 export function runSearch(data, { geo, onProgress = () => {} } = {}) {
   const { getDistance, convertDistance, getRhumbLineBearing } = geo;
-  const evaluator = activePolicy(data.environmentPolicy) ? createEvaluator(data.environment, data.src, data.environmentPolicy, data.searchTime, { speed: Number(data.options?.speed) || 0 }) : null;
+  const evaluator = activePolicy(data.environmentPolicy) ? createEvaluator(data.environment, data.src, data.environmentPolicy, data.searchTime) : null;
   const rejected = {};
 
 

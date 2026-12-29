@@ -21,10 +21,11 @@ export const WEATHER_SOURCES = [
   { id: 'cycles', label: 'NOAA cycles', hint: 'Hourly METAR cycle files' },
   { id: 'vatsim', label: 'VATSIM', hint: 'VATSIM METAR feed' },
 ];
+export const DEFAULT_PLANNING_SPEED_KT = 300;
 export const DEFAULT_POLICY = Object.freeze({
   departure: 'off', arrival: 'off', enroute: 'off',
   service: 'tower', scope: 'endpoints', enrouteScope: 'each-leg',
-  minimumCoverage: 80, allowInferred: false, predictBookings: true,
+  minimumCoverage: 80, allowInferred: false, predictBookings: true, planningSpeedKt: DEFAULT_PLANNING_SPEED_KT,
   departureWeight: 30, arrivalWeight: 30, enrouteWeight: 40, weatherWeight: 50,
   weather: 'off', weatherSource: 'auto', refreshIntervalSec: 0, categories: ['VFR', 'MVFR'], sameWeatherTarget: true,
   departureWeather: DEFAULT_WEATHER_TARGET, arrivalWeather: DEFAULT_WEATHER_TARGET,
@@ -89,6 +90,10 @@ export function normalizePolicy(value = {}) {
   if (!['each-leg', 'itinerary'].includes(p.enrouteScope)) p.enrouteScope = 'each-leg';
   p.allowInferred = p.allowInferred === true;
   p.predictBookings = p.predictBookings !== false;
+  const planningSpeed = Number(p.planningSpeedKt);
+  p.planningSpeedKt = Number.isFinite(planningSpeed) && planningSpeed > 0
+    ? Math.max(40, Math.min(700, Math.round(planningSpeed)))
+    : DEFAULT_PLANNING_SPEED_KT;
   if (!WEATHER_SOURCES.some(source => source.id === p.weatherSource)) p.weatherSource = 'auto';
   p.refreshIntervalSec = 0;
   p.minimumCoverage = Math.max(0, Math.min(100, Number.isFinite(+p.minimumCoverage) ? +p.minimumCoverage : 80));

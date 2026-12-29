@@ -3,12 +3,11 @@ import { airportCoverage, availableAt, availableDuring, matchControllers, nextSt
 import { legCoverage, distanceNm } from './geometry.mjs';
 import { weatherForAirport, judgeWeather } from './weather.mjs';
 
-const SM_PER_NM = 1.150779448;
-
 /** One evaluator per immutable search snapshot. Memoization never spans snapshots. */
 export function createEvaluator(environment, src, inputPolicy, now = Date.now(), options = {}) {
-  const speed = Number(options.speed) > 0 ? Number(options.speed) : 0;
   const policy = normalizePolicy(inputPolicy), { vatsim, weather, airspace } = environment || {};
+  const requested = Number(options.speed);
+  const speed = requested > 0 ? requested : policy.planningSpeedKt;
   const planningVatsim = policy.predictBookings ? vatsim : vatsim && { ...vatsim, bookings: [] };
   const matched = matchControllers(planningVatsim, airspace);
   const fresh = isFresh(vatsim?.sourceUpdatedAt, now, VATSIM_MAX_AGE_MS);
@@ -18,7 +17,7 @@ export function createEvaluator(environment, src, inputPolicy, now = Date.now(),
   const coordinate = icao => src[icao]?.c || (src[icao] ? [src[icao].lon, src[icao].lat] : null);
   const hoursBetween = (from, to, legSpeed) => {
     const a = coordinate(from), b = coordinate(to);
-    return legSpeed && a && b ? distanceNm(a, b) * SM_PER_NM / legSpeed : 0;
+    return legSpeed > 0 && a && b ? distanceNm(a, b) / legSpeed : 0;
   };
   const endpoint = (icao, phase, at = now) => {
     const key = `${icao}:${phase}:${Math.round(at / 60000)}`;
@@ -40,9 +39,10 @@ export function createEvaluator(environment, src, inputPolicy, now = Date.now(),
     if (!legCache.has(key)) {
       const a = coordinate(from), b = coordinate(to);
       const durationMs = hoursBetween(from, to, legSpeed) * 3600000;
-      const active = sectors.filter(s => sectorControllers(s).some(c => durationMs > 0 ? availableDuring(c, departAt, departAt + durationMs) : availableAt(c, departAt)));
+      const active = sectors.filter(s => sectorControllers(s).some(c => durationMs > 0 ? availableDuring(c, departAt, departAt + durationMs) : availableAt(c, departAt)))
+        .map(sector => ({ geometry: sector.geometry, callsigns: sector.callsigns, activeAt: at => sectorControllers(sector).some(c => availableAt(c, at)) }));
       const usable = fresh && airspace?.features?.length && a && b;
-      const value = usable ? legCoverage(a, b, active) : { totalNm: a && b ? distanceNm(a, b) : 0, coveredNm: 0, longestGapNm: 0, unknown: true, segments: [] };
+      const value = usable ? legCoverage(a, b, active, { departAt, durationMs }) : { totalNm: a && b ? distanceNm(a, b) : 0, coveredNm: 0, longestGapNm: 0, unknown: true, segments: [] };
       legCache.set(key, value);
       // Bound memo memory for broad searches; evaluations remain deterministic.
       if (legCache.size > 10000) legCache.delete(legCache.keys().next().value);

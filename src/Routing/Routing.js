@@ -146,11 +146,11 @@ const Routing = React.memo((props) => {
   const enrichRoute = React.useCallback(result => {
     if (!result?.environment || !searchEvaluator.current) return result;
     if (!detailCache.current.has(result.id)) {
-      detailCache.current.set(result.id, { ...result, environment: searchEvaluator.current.evaluate(result.icaos, { details: true, speed: result.plane?.speed || Number(speed) || 0 }) });
+      detailCache.current.set(result.id, { ...result, environment: searchEvaluator.current.evaluate(result.icaos, { details: true }) });
       if (detailCache.current.size > 20) detailCache.current.delete(detailCache.current.keys().next().value);
     }
     return detailCache.current.get(result.id);
-  }, [speed]);
+  }, []);
   const previewRoute = React.useCallback(result => setRoute(enrichRoute(result)), [setRoute, enrichRoute]);
   const showDetail = React.useCallback((result) => {
     const detailedResult = enrichRoute(result);

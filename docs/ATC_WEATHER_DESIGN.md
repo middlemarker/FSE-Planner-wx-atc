@@ -237,6 +237,9 @@ When any ATC part is active:
 
 - `Predict coverage from VATSIM bookings` controls whether future bookings
   count as route-time ATC.
+- `Planning speed` defaults to 300 kt. It estimates when the flight reaches
+  enroute airspace and the arrival airport. It is separate from the aircraft
+  cruise speed used for fuel.
 - `ATC matching and route coverage` holds advanced controls:
   - endpoints vs every stop,
   - tower or higher, approach or higher, or any ATC. A center or approach covering the airport counts when the lower position is offline. A departure-only position does not cover the arrival.
@@ -260,13 +263,21 @@ times are UTC.
 
 A controller who is online covers the airport for the route. A published
 booking does not remove that coverage. An offline controller counts only
-inside a booking window.
+inside a booking window, and only where the airplane is during that window.
+
+Flight time is great-circle distance divided by the planning speed in knots.
+Enroute coverage follows the drawn track: a booked sector covers a piece of
+that track only when the aircraft is inside it while the booking is open. A
+booking that merely overlaps the flight clock does not cover the whole
+sector. Arrival uses the estimated arrival time from the same speed.
 
 When departure ATC is in use and the origin is not covered at search time,
 the route clock moves to the next qualifying booking within 48 hours. The
 departure is planned for that session instead of being rejected as outside
-the estimated time. Airports with no controller and no booking still fail a
-departure requirement.
+the estimated time. Later legs still use the planning speed from that
+departure, so a short booking does not cover an arrival the airplane reaches
+after the booking ends. Airports with no controller and no booking still fail
+a departure requirement.
 
 `evaluate.mjs` respects `predictBookings`:
 

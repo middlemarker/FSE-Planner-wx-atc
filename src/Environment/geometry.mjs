@@ -85,14 +85,23 @@ function crossing(a, b, c, d) {
   return t > 0 && t < 1 && u >= 0 && u <= 1 ? t : null;
 }
 
-/** Intersect the drawn route line with area polygons. A segment is covered only when its midpoint is inside an area. */
-export function legCoverage(a, b, sectors) {
+/** Intersect the drawn route line with area polygons. A piece is covered only when its midpoint is inside an area that is active at the aircraft's time there. */
+export function legCoverage(a, b, sectors, clock = null) {
   const path = routeLine(a, b);
   if (path.length < 2) return { totalNm: distanceNm(a, b), coveredNm: 0, longestGapNm: 0, unknown: false, segments: [] };
-  const segments = [];
-  let totalNm = 0, coveredNm = 0, gap = 0, longestGapNm = 0;
+  const steps = [];
   for (let n = 1; n < path.length; n++) {
     const start = path[n - 1], end = [near(path[n][0], start[0]), path[n][1]];
+    steps.push({ start, end, length: distanceNm(start, end) });
+  }
+  const pathNm = steps.reduce((sum, step) => sum + step.length, 0);
+  const departAt = Number(clock?.departAt);
+  const durationMs = Number(clock?.durationMs) || 0;
+  const timed = Number.isFinite(departAt) && durationMs > 0 && pathNm > 0;
+  const segments = [];
+  let totalNm = 0, coveredNm = 0, gap = 0, longestGapNm = 0, along = 0;
+  for (const step of steps) {
+    const { start, end } = step;
     const cuts = [0, 1], candidates = [];
     for (const sector of sectors) {
       const relevant = [];
@@ -109,13 +118,15 @@ export function legCoverage(a, b, sectors) {
       }
     }
     cuts.sort((x, y) => x - y);
-    const at = t => [start[0] + t * (end[0] - start[0]), start[1] + t * (end[1] - start[1])];
+    const pointAt = t => [start[0] + t * (end[0] - start[0]), start[1] + t * (end[1] - start[1])];
     for (let i = 1; i < cuts.length; i++) {
       if (cuts[i] - cuts[i - 1] < 1e-12) continue;
-      const mid = at((cuts[i] + cuts[i - 1]) / 2);
-      const matches = candidates.filter(({ polys }) => polys.some(poly => inRing(mid, poly[0]) && !poly.slice(1).some(r => inRing(mid, r))));
-      const from = at(cuts[i - 1]), to = at(cuts[i]), length = distanceNm(from, to), covered = matches.length > 0;
-      totalNm += length;
+      const mid = pointAt((cuts[i] + cuts[i - 1]) / 2);
+      const from = pointAt(cuts[i - 1]), to = pointAt(cuts[i]), length = distanceNm(from, to);
+      const when = timed ? departAt + durationMs * ((along + length / 2) / pathNm) : departAt;
+      const matches = candidates.filter(({ sector, polys }) => polys.some(poly => inRing(mid, poly[0]) && !poly.slice(1).some(r => inRing(mid, r))) && (!sector.activeAt || !Number.isFinite(when) || sector.activeAt(when)));
+      const covered = matches.length > 0;
+      totalNm += length; along += length;
       if (covered) { coveredNm += length; gap = 0; } else { gap += length; longestGapNm = Math.max(longestGapNm, gap); }
       segments.push({ from, to, covered, callsigns: [...new Set(matches.flatMap(m => m.sector.callsigns || []))] });
     }

@@ -155,8 +155,10 @@ To prefetch/update geometry explicitly, run `npm.cmd run environment:airspace`.
   overlapping sectors, MultiPolygons, and antimeridian crossings. Full coverage is
   relative to this horizontal model; it does not verify altitude-specific ownership
   or SID/STAR/airway routing. A controller who is online stays counted for the route.
-  An offline booking covers only its window. A departure requirement uses the next
-  qualifying booking within 48 hours when the origin is not covered at search time.
+  An offline booking covers only the part of the track flown while that window
+  is open, using the planning speed (default 300 kt). A departure requirement
+  uses the next qualifying booking within 48 hours when the origin is not
+  covered at search time. Later legs still take flying time from that departure.
 * Exact dataset position matches are mapped. Broad callsign-prefix fallbacks are
   inferred, drawn dashed, and excluded from strict checks unless explicitly enabled.
   Center polygons do not automatically establish tower service. ATIS and observers

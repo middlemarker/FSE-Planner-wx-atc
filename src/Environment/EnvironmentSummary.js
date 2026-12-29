@@ -72,7 +72,7 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
       {enrouteOn && <Typography variant="body2">Track by leg: {legs || 'none'}</Typography>}
       {enrouteOn && <Typography variant="body2">Longest uncovered gap: {e.unknown ? 'unknown' : `${e.longestGapNm.toFixed(1)} NM`}</Typography>}
       {atcOn && [...e.departures.map(v => ({ ...v, phase: 'Departure' })), ...e.arrivals.map(v => ({ ...v, phase: 'Arrival' }))].map((v, i) =>
-        <Typography key={i} variant="body2">{v.phase} {v.icao}: {v.state}{v.callsigns?.length ? ` (${v.callsigns.join(', ')})` : ''}{v.confidence === 'inferred' ? ' — inferred' : ''}{v.confidence === 'booked' ? ' — booked' : ''}{v.booking ? ` · booking ${formatUtc(v.booking.start, Date.parse(v.at || e.evaluatedAt))}–${formatUtc(v.booking.end, Date.parse(v.at || e.evaluatedAt))}` : ''}</Typography>)}
+        <Typography key={i} variant="body2">{v.phase} {v.icao}: {v.state}{v.callsigns?.length ? ` (${v.callsigns.join(', ')})` : ''}{v.confidence === 'inferred' ? ' — inferred' : ''}{v.confidence === 'booked' ? ' — booked' : ''}{v.at ? ` · ${v.phase === 'Arrival' ? 'ETA' : 'at'} ${formatUtc(v.at, Date.parse(e.evaluatedAt))}` : ''}{v.booking ? ` · booking ${formatUtc(v.booking.start, Date.parse(v.at || e.evaluatedAt))}–${formatUtc(v.booking.end, Date.parse(v.at || e.evaluatedAt))}` : ''}</Typography>)}
       {weatherOn && e.observations.map((v, i) => <Box key={`${v.phase}:${v.icao}:${i}`} sx={{ mt: 1 }}>
         <Typography variant="body2" sx={{ color: skyColor(v) }}>{v.phase === 'arrival' ? 'Arrival' : 'Departure'} {v.icao}: {formatSky(v)}{v.meets === false ? ` · ${v.targetReason}` : ''}</Typography>
         <Typography variant="caption" display="block">{[v.stationId, v.observedAt ? new Date(v.observedAt).toUTCString() : 'No observation', (v.clouds || []).map(cloud => `${cloud.cover}${cloud.baseFtAGL == null ? '' : ` ${cloud.baseFtAGL} ft`}`).join(', ')].filter(Boolean).join(' · ')}</Typography>
@@ -81,10 +81,10 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
       {checked && <Alert severity={e.eligible ? 'success' : 'warning'} sx={{ mt: 1 }}>{e.eligible ? 'Still meets the selected requirements.' : e.reasons.join('; ')}</Alert>}
       <Button size="small" disabled={busy} onClick={async () => {
         setBusy(true);
-        try { const snapshot = await live.refresh(); setChecked(createEvaluator(snapshot, airports, result.environment.policy, Date.now(), { speed: result.plane?.speed || 0 }).evaluate(result.icaos, { details: true })); }
+        try { const snapshot = await live.refresh(); setChecked(createEvaluator(snapshot, airports, result.environment.policy, Date.now()).evaluate(result.icaos, { details: true })); }
         finally { setBusy(false); }
       }}>Recheck selected route</Button>
-      <Typography variant="caption" display="block">Search again to discover routes using the latest data. When a controller has a booking, coverage uses that window against cruise time to the airport.</Typography>
+      <Typography variant="caption" display="block">Search again to discover routes using the latest data. Booked enroute and arrival coverage counts only while the flight is there, at the planning speed. A controller who is online now still counts for the route.</Typography>
     </Box>
   </Box>;
 }

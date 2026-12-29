@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Typography, ToggleButton, ToggleButtonGroup, TextField, MenuItem, Slider, FormControlLabel, Checkbox, Alert, Button } from '@mui/material';
+import { Box, Typography, ToggleButton, ToggleButtonGroup, TextField, MenuItem, Slider, FormControlLabel, Checkbox, Alert, Button, InputAdornment } from '@mui/material';
 import { atcActive, CATEGORY_ORDER, CLOUD_ORDER, categorySpan, cloudSpan, WEATHER_BASES, WEATHER_SOURCES, DEFAULT_WEATHER_TARGET } from '../Environment/defaults.mjs';
 
 const buttonSx = { flex: 1, py: 0.4, fontSize: '0.75rem', lineHeight: 1.3, textTransform: 'none' };
@@ -152,11 +152,20 @@ export default function EnvironmentOptions({ value, onChange, environment }) {
   return <Box sx={{ my: 2, display: 'grid', gap: 1.5 }}>
     <Box sx={{ p: 1.5, border: '1px solid #ddd', borderRadius: 1 }}>
       <Typography variant="subtitle1">ATC VATSIM Coverage</Typography>
-      <Typography variant="caption" display="block" sx={{ mb: 1.25 }}>Live VATSIM coverage. Booked future coverage can count when the route reaches it.</Typography>
+      <Typography variant="caption" display="block" sx={{ mb: 1.25 }}>Live VATSIM coverage. A booking counts only while the airplane is in that airspace. A controller who is online now still counts for the whole route.</Typography>
       <Setting label="Departure"><Modes value={value.departure} onChange={next => set('departure', next)} /></Setting>
       <Setting label="Enroute" hint="Direct track"><Modes value={value.enroute} onChange={next => set('enroute', next)} /></Setting>
       <Setting label="Arrival"><Modes value={value.arrival} onChange={next => set('arrival', next)} /></Setting>
       {atcOn && <FormControlLabel label="Predict coverage from VATSIM bookings" control={<Checkbox size="small" checked={value.predictBookings !== false} onChange={event => set('predictBookings', event.target.checked)} />} />}
+      {atcOn && value.predictBookings !== false && <Setting label="Planning speed" hint="Enroute and arrival">
+        <TextField size="small" value={value.planningSpeedKt ?? 300} onChange={event => {
+          const digits = event.target.value.replace(/[^0-9]/g, '');
+          set('planningSpeedKt', digits === '' ? '' : Number(digits));
+        }} onBlur={() => {
+          const speed = Number(value.planningSpeedKt);
+          set('planningSpeedKt', Number.isFinite(speed) && speed > 0 ? Math.max(40, Math.min(700, Math.round(speed))) : 300);
+        }} slotProps={{ htmlInput: { inputMode: 'numeric' }, input: { endAdornment: <InputAdornment position="end">kt</InputAdornment> } }} sx={{ width: 120 }} />
+      </Setting>}
       {atcOn && <Section title="ATC matching and route coverage">
         {airportsOn && <>
           <Setting label="Airports"><Choices value={value.scope} options={[['endpoints', 'First and last'], ['every-leg', 'Every stop']]} onChange={next => set('scope', next)} /></Setting>
