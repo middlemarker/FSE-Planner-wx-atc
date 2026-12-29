@@ -157,7 +157,7 @@ export default function EnvironmentOptions({ value, onChange, environment }) {
       <Setting label="Enroute" hint="Direct track"><Modes value={value.enroute} onChange={next => set('enroute', next)} /></Setting>
       <Setting label="Arrival"><Modes value={value.arrival} onChange={next => set('arrival', next)} /></Setting>
       {atcOn && <FormControlLabel label="Predict coverage from VATSIM bookings" control={<Checkbox size="small" checked={value.predictBookings !== false} onChange={event => set('predictBookings', event.target.checked)} />} />}
-      {atcOn && value.predictBookings !== false && <Setting label="Planning speed" hint="Enroute and arrival">
+      {atcOn && value.predictBookings !== false && <Setting label="Planning speed" hint="When the aircraft has no cruise speed">
         <TextField size="small" value={value.planningSpeedKt ?? 300} onChange={event => {
           const digits = event.target.value.replace(/[^0-9]/g, '');
           set('planningSpeedKt', digits === '' ? '' : Number(digits));

@@ -81,10 +81,10 @@ export default function EnvironmentSummary({ result, detailed = false, airports 
       {checked && <Alert severity={e.eligible ? 'success' : 'warning'} sx={{ mt: 1 }}>{e.eligible ? 'Still meets the selected requirements.' : e.reasons.join('; ')}</Alert>}
       <Button size="small" disabled={busy} onClick={async () => {
         setBusy(true);
-        try { const snapshot = await live.refresh(); setChecked(createEvaluator(snapshot, airports, result.environment.policy, Date.now()).evaluate(result.icaos, { details: true })); }
+        try { const snapshot = await live.refresh(); setChecked(createEvaluator(snapshot, airports, result.environment.policy, Date.now(), { speed: result.plane?.speed }).evaluate(result.icaos, { details: true, speed: result.plane?.speed })); }
         finally { setBusy(false); }
       }}>Recheck selected route</Button>
-      <Typography variant="caption" display="block">Search again to discover routes using the latest data. Booked enroute and arrival coverage counts only while the flight is there, at the planning speed. A controller who is online now still counts for the route.</Typography>
+      <Typography variant="caption" display="block">Search again to discover routes using the latest data. Booked enroute and arrival coverage counts only while the flight is there, at the aircraft cruise speed. A controller who is online now still counts for the route.</Typography>
     </Box>
   </Box>;
 }

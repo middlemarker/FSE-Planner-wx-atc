@@ -116,6 +116,8 @@ test('a booking covers enroute and arrival only while the airplane is there', ()
   const atDefaultSpeed = createEvaluator(arrival, airportsFixture, { arrival: 'require' }, NOW).evaluate(['AAAA', 'CCCC']);
   assert.equal(atDefaultSpeed.policy.planningSpeedKt, 300);
   assert.equal(atDefaultSpeed.eligible, false);
+  const byAircraftSpeed = createEvaluator(arrival, airportsFixture, { arrival: 'require', planningSpeedKt: 300 }, NOW, { speed: 40 }).evaluate(['AAAA', 'CCCC']);
+  assert.equal(byAircraftSpeed.eligible, true);
   assert.match(atDefaultSpeed.reasons.join(' '), /outside the estimated time/);
   const slowEnough = createEvaluator(arrival, airportsFixture, { arrival: 'require', planningSpeedKt: 40 }, NOW).evaluate(['AAAA', 'CCCC']);
   assert.equal(slowEnough.eligible, true);

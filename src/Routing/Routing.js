@@ -147,7 +147,7 @@ const Routing = React.memo((props) => {
   const enrichRoute = React.useCallback(result => {
     if (!result?.environment || !searchEvaluator.current) return result;
     if (!detailCache.current.has(result.id)) {
-      detailCache.current.set(result.id, { ...result, environment: searchEvaluator.current.evaluate(result.icaos, { details: true }) });
+      detailCache.current.set(result.id, { ...result, environment: searchEvaluator.current.evaluate(result.icaos, { details: true, speed: result.plane?.speed }) });
       if (detailCache.current.size > 20) detailCache.current.delete(detailCache.current.keys().next().value);
     }
     return detailCache.current.get(result.id);
@@ -436,11 +436,12 @@ const Routing = React.memo((props) => {
       }
     }
     else {
+      const listedSpeed = Number(aircrafts[aircraftSpecsModel]?.speed);
       planesSpecs['free'] = new Plane(aircraftSpecsModel, {
         maxPax: maxPax,
         maxCargo: maxCargo,
         maxKg: maxKg,
-        speed: speed,
+        ...(listedSpeed > 0 ? {} : { speed }),
         GPH: consumption,
         fuelType: fuelType,
         fuelCapacity: fuelCapacity
@@ -943,9 +944,11 @@ const Routing = React.memo((props) => {
                         label="Cruise speed"
                         placeholder="250"
                         variant="outlined"
-                        value={speed}
+                        value={Number(aircrafts[aircraftSpecsModel]?.speed) > 0 ? aircrafts[aircraftSpecsModel].speed : speed}
                         onChange={(evt) => setSpeed(evt.target.value.replace(/[^0-9]/g, ''))}
                         required
+                        disabled={Number(aircrafts[aircraftSpecsModel]?.speed) > 0}
+                        helperText={Number(aircrafts[aircraftSpecsModel]?.speed) > 0 ? 'From the aircraft database' : 'Used when this model has no database cruise speed'}
                         slotProps={{
                           input: {endAdornment: <InputAdornment position="end">Kts</InputAdornment>},
                         }}

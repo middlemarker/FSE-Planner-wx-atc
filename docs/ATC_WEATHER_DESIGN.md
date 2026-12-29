@@ -237,9 +237,11 @@ When any ATC part is active:
 
 - `Predict coverage from VATSIM bookings` controls whether future bookings
   count as route-time ATC.
-- `Planning speed` defaults to 300 kt. It estimates when the flight reaches
-  enroute airspace and the arrival airport. It is separate from the aircraft
-  cruise speed used for fuel.
+- `Planning speed` defaults to 300 kt. Route timing uses the selected
+  aircraft's cruise speed from the aircraft database when that speed is
+  known, for both the route calculation and the aircraft picked at an
+  airport. The planning speed is the fallback when the aircraft has no
+  cruise speed.
 - `ATC matching and route coverage` holds advanced controls:
   - endpoints vs every stop,
   - tower or higher, approach or higher, or any ATC. A center or approach covering the airport counts when the lower position is offline. A departure-only position does not cover the arrival.
@@ -265,7 +267,10 @@ A controller who is online covers the airport for the route. A published
 booking does not remove that coverage. An offline controller counts only
 inside a booking window, and only where the airplane is during that window.
 
-Flight time is great-circle distance divided by the planning speed in knots.
+Flight time is great-circle distance divided by the aircraft cruise speed
+in knots. That speed comes from the aircraft database for the model used to
+calculate the route and for the aircraft picked at the departure airport.
+The planning speed is used only when that model has no cruise speed.
 Enroute coverage follows the drawn track: a booked sector covers a piece of
 that track only when the aircraft is inside it while the booking is open. A
 booking that merely overlaps the flight clock does not cover the whole
@@ -274,7 +279,7 @@ sector. Arrival uses the estimated arrival time from the same speed.
 When departure ATC is in use and the origin is not covered at search time,
 the route clock moves to the next qualifying booking within 48 hours. The
 departure is planned for that session instead of being rejected as outside
-the estimated time. Later legs still use the planning speed from that
+the estimated time. Later legs still use the aircraft cruise speed from that
 departure, so a short booking does not cover an arrival the airplane reaches
 after the booking ends. Airports with no controller and no booking still fail
 a departure requirement.
