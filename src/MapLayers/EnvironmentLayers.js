@@ -1,6 +1,7 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import L from 'leaflet';
-import { Box, Typography, Checkbox, FormControlLabel, IconButton, Popover, FormControl, Select, MenuItem, Slider } from '@mui/material';
+import { Box, Typography, Checkbox, FormControlLabel, IconButton, Popover, FormControl, Select, MenuItem, Slider, LinearProgress } from '@mui/material';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import AccessTimeIcon from '@mui/icons-material/AccessTime';
@@ -12,6 +13,7 @@ import { CATEGORY_COLORS, isFresh, VATSIM_MAX_AGE_MS, WEATHER_MAX_AGE_MS } from 
 import { formatVisibility, formatWind } from '../Environment/weather.mjs';
 import { coverageHatchSegments, coverageTileSample, coverageZoomLadder, effectiveNativeZoom, isUnsupportedZoomNotice, recolorCloudFractionPixels, tileHasVisibleCoverage } from './weatherTiles.mjs';
 import { layerProductTime, shortUpdated } from './layerTime.mjs';
+import { nightRing } from './dayNight.mjs';
 
 const cloudSymbols = { CLR: '○', SKC: '○', NSC: '○', NCD: '○', FEW: '◔', SCT: '◑', BKN: '◕', OVC: '●', VV: '⊗', OVX: '⊗', UNKNOWN: '?' };
 const WEATHER_TYPE_ORDER = [
@@ -22,8 +24,8 @@ const WEATHER_TYPE_ORDER = [
 ];
 const weatherLayerDefaults = { weatherMap: false, weatherSelections: null };
 function preferences() {
-  try { return { vatsim: false, weather: false, ...weatherLayerDefaults, ...JSON.parse(localStorage.getItem('environmentLayersV1') || '{}') }; }
-  catch { return { vatsim: false, weather: false, ...weatherLayerDefaults }; }
+  try { return { vatsim: false, weather: false, dayNight: false, dayNightOpacity: 45, ...weatherLayerDefaults, ...JSON.parse(localStorage.getItem('environmentLayersV1') || '{}') }; }
+  catch { return { vatsim: false, weather: false, dayNight: false, dayNightOpacity: 45, ...weatherLayerDefaults }; }
 }
 function weatherTypes(catalog) {
   const listed = catalog?.types?.length ? catalog.types : WEATHER_TYPE_ORDER;
@@ -253,8 +255,9 @@ function createEquirectangularRasterLayer(imageUrl, options = {}) {
           data: context.getImageData(0, 0, canvas.width, canvas.height).data,
         };
         this.redraw();
+        options.onSettle?.();
       };
-      image.onerror = () => options.onError?.();
+      image.onerror = () => { options.onError?.(); options.onSettle?.(); };
       image.src = url;
     },
     createTile(coords, done) {
@@ -324,6 +327,41 @@ export default function EnvironmentLayers({ map }) {
   const [layerReload, setLayerReload] = React.useState(0);
   const weatherRasterRef = React.useRef(new Map());
   const preferLatestRef = React.useRef(false);
+  const tileInflight = React.useRef(new Set());
+  const tileWave = React.useRef({ started: 0, finished: 0 });
+  const tileFrame = React.useRef(0);
+  const [tileProgress, setTileProgress] = React.useState({ pending: 0, started: 0, finished: 0 });
+  React.useEffect(() => () => cancelAnimationFrame(tileFrame.current), []);
+  const publishTiles = React.useCallback(() => {
+    cancelAnimationFrame(tileFrame.current);
+    tileFrame.current = requestAnimationFrame(() => {
+      const pending = tileInflight.current.size;
+      const wave = tileWave.current;
+      setTileProgress(pending ? { pending, started: wave.started, finished: wave.finished } : { pending: 0, started: 0, finished: 0 });
+      if (!pending) tileWave.current = { started: 0, finished: 0 };
+    });
+  }, []);
+  const noteTile = React.useCallback((key, starting) => {
+    const tiles = tileInflight.current;
+    if (starting) {
+      if (tiles.has(key)) return;
+      tiles.add(key);
+      tileWave.current.started += 1;
+    } else if (tiles.delete(key)) {
+      tileWave.current.finished += 1;
+    }
+    publishTiles();
+  }, [publishTiles]);
+  const releaseTiles = React.useCallback((id) => {
+    let changed = false;
+    for (const key of tileInflight.current) {
+      if (key === `image:${id}` || key.startsWith(`${id}:`)) {
+        tileInflight.current.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) publishTiles();
+  }, [publishTiles]);
   const live = useEnvironment(visible.vatsim || visible.weather);
   const { snapshot, now } = live;
   const airports = snapshot.airspace?.airports;
@@ -348,6 +386,27 @@ export default function EnvironmentLayers({ map }) {
     },
   }));
   React.useEffect(() => { try { localStorage.setItem('environmentLayersV1', JSON.stringify(visible)); } catch { /* Optional preference persistence. */ } }, [visible]);
+  const [dayMinute, setDayMinute] = React.useState(() => Math.floor(Date.now() / 60000));
+  React.useEffect(() => {
+    if (!visible.dayNight) return undefined;
+    const tick = () => setDayMinute(Math.floor(Date.now() / 60000));
+    const timer = setInterval(tick, 30000);
+    return () => clearInterval(timer);
+  }, [visible.dayNight]);
+  React.useEffect(() => {
+    if (!map || !visible.dayNight) return undefined;
+    const pane = map.getPane('dayNight') || map.createPane('dayNight');
+    pane.style.zIndex = '250';
+    pane.style.pointerEvents = 'none';
+    const shade = L.polygon(nightRing(new Date()), {
+      pane: 'dayNight',
+      stroke: false,
+      fillColor: '#000',
+      fillOpacity: Math.max(0, Math.min(1, Number(visible.dayNightOpacity ?? 45) / 100)),
+      interactive: false,
+    }).addTo(map);
+    return () => { shade.remove(); };
+  }, [map, visible.dayNight, visible.dayNightOpacity, dayMinute]);
   React.useEffect(() => {
     if (!visible.weatherMap) return undefined;
     const controller = new AbortController();
@@ -555,8 +614,11 @@ export default function EnvironmentLayers({ map }) {
   }).join('|');
   React.useEffect(() => {
     const removeAll = () => {
-      weatherRasterRef.current.forEach(entry => entry.overlay.remove());
+      weatherRasterRef.current.forEach(entry => { entry.unbind?.(); entry.overlay.remove(); });
       weatherRasterRef.current.clear();
+      tileInflight.current.clear();
+      tileWave.current = { started: 0, finished: 0 };
+      publishTiles();
     };
     if (!visible.weatherMap || !selections) { removeAll(); return undefined; }
     const active = new Set();
@@ -569,7 +631,9 @@ export default function EnvironmentLayers({ map }) {
       const signature = `${selection.provider}:${view.slice}:${manifest.tile?.urlTemplate || manifest.image || ''}`;
       const existing = weatherRasterRef.current.get(type.id);
       if (existing?.signature === signature) continue;
+      existing?.unbind?.();
       existing?.overlay.remove();
+      releaseTiles(type.id);
       const paneName = `environmentWeatherRaster-${type.id}`;
       const pane = map.getPane(paneName) || map.createPane(paneName);
       pane.style.zIndex = String(rasterPaneZ(type.stack));
@@ -577,6 +641,7 @@ export default function EnvironmentLayers({ map }) {
       const imageUrl = layerImageUrl(manifest);
       const tileUrl = layerTileUrl(manifest);
       if (!imageUrl && !tileUrl) continue;
+      let unbind = () => {};
       const overlay = tileUrl
         ? createCoverageTileLayer(tileUrl, {
           pane: paneName,
@@ -586,21 +651,34 @@ export default function EnvironmentLayers({ map }) {
           maxNativeZoom: effectiveNativeZoom(manifest.tile.maxNativeZoom, manifest.data_kind),
           colorTreatment: manifest.tile.colorTreatment || (manifest.layer === 'cloud_cover_daily' ? 'cloud-fraction-alpha' : undefined),
           attribution: manifest.attribution,
-        }).on('tileerror', () => setLayerError('Weather layer tile failed to load from the provider.'))
+        })
         : createEquirectangularRasterLayer(imageUrl, {
           pane: paneName,
           opacity: layerOpacity(selection.opacity),
           interactive: false,
           onError: () => setLayerError('Weather layer image failed to load from the provider.'),
+          onSettle: () => noteTile(`image:${type.id}`, false),
         });
+      if (tileUrl) {
+        const tileKey = event => `${type.id}:${event.coords?.z}:${event.coords?.x}:${event.coords?.y}`;
+        const start = event => noteTile(tileKey(event), true);
+        const done = event => noteTile(tileKey(event), false);
+        const failed = event => { setLayerError('Weather layer tile failed to load from the provider.'); done(event); };
+        overlay.on('tileloadstart', start);
+        overlay.on('tileload', done);
+        overlay.on('tileerror', failed);
+        unbind = () => { overlay.off('tileloadstart', start); overlay.off('tileload', done); overlay.off('tileerror', failed); };
+      } else {
+        noteTile(`image:${type.id}`, true);
+      }
       overlay.addTo(map);
-      weatherRasterRef.current.set(type.id, { overlay, signature });
+      weatherRasterRef.current.set(type.id, { overlay, signature, unbind });
     }
     for (const [id, entry] of weatherRasterRef.current) {
-      if (!active.has(id)) { entry.overlay.remove(); weatherRasterRef.current.delete(id); }
+      if (!active.has(id)) { entry.unbind?.(); entry.overlay.remove(); releaseTiles(id); weatherRasterRef.current.delete(id); }
     }
     return undefined;
-  }, [map, visible.weatherMap, viewSignature, selections, types, layerViews]);
+  }, [map, visible.weatherMap, viewSignature, selections, types, layerViews, noteTile, releaseTiles, publishTiles]);
   React.useEffect(() => {
     if (!selections) return;
     for (const type of types) weatherRasterRef.current.get(type.id)?.overlay.setOpacity(layerOpacity(selections[type.id]?.opacity));
@@ -619,6 +697,9 @@ export default function EnvironmentLayers({ map }) {
   }
   const weatherNoticeSeverity = weatherNotices.some(notice => notice.severity === 'error') ? 'error' : 'warning';
   const refreshing = live.loading || layerLoading;
+  const tilesLoading = tileProgress.pending > 0;
+  const layerActivity = refreshing || tilesLoading;
+  const layerProgressValue = tilesLoading && tileProgress.started > 0 ? Math.round(100 * tileProgress.finished / tileProgress.started) : null;
   const refreshLayers = () => {
     preferLatestRef.current = true;
     live.refresh();
@@ -626,7 +707,18 @@ export default function EnvironmentLayers({ map }) {
   };
   const vatsimUpdated = shortUpdated(snapshot.vatsim?.sourceUpdatedAt || snapshot.vatsim?.fetchedAt, now);
   const metarUpdated = shortUpdated(snapshot.weather?.fetchedAt || snapshot.weather?.sourceUpdatedAt, now);
+  const progressBar = layerActivity ? <LinearProgress
+    variant={layerProgressValue == null ? 'indeterminate' : 'determinate'}
+    value={layerProgressValue ?? 0}
+    aria-label="Map layers loading"
+    sx={{ height: 3 }}
+  /> : null;
   return <Box sx={{ mt: 2, borderTop: '1px solid #ddd', pt: 1 }}>
+    {map && progressBar && createPortal(
+      <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 650, pointerEvents: 'none' }}>{progressBar}</Box>,
+      map.getContainer(),
+    )}
+    {progressBar && <Box sx={{ mb: 0.5 }}>{React.cloneElement(progressBar)}</Box>}
     <Box sx={{ display: 'flex', alignItems: 'center' }}>
       <Typography variant="subtitle1" sx={{ flexGrow: 1 }}>Live environment</Typography>
       <IconButton size="small" disabled={refreshing} aria-label="Refresh weather and VATSIM" onClick={refreshLayers}>
@@ -654,6 +746,21 @@ export default function EnvironmentLayers({ map }) {
     <Popover open={Boolean(weatherErrorEl)} anchorEl={weatherErrorEl} onClose={() => setWeatherErrorEl(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
       <Typography variant="body2" sx={{ p: 1.5, maxWidth: 260 }}>{String(live.errors.weather || '').replace(/^weather:\s*/i, '')}</Typography>
     </Popover>
+    <FormControlLabel label="Day and night" control={<Checkbox checked={Boolean(visible.dayNight)} onChange={event => setVisible(current => ({ ...current, dayNight: event.target.checked }))} />} />
+    {visible.dayNight && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1 }}>
+      <OpacityIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
+      <Slider
+        size="small"
+        min={10}
+        max={100}
+        step={5}
+        value={Number(visible.dayNightOpacity ?? 45)}
+        valueLabelDisplay="auto"
+        valueLabelFormat={value => `${value}%`}
+        onChange={(event, value) => setVisible(current => ({ ...current, dayNightOpacity: value }))}
+        aria-label="Day and night shading opacity"
+      />
+    </Box>}
     <Box sx={{ mt: 1, pt: 1, borderTop: '1px solid #eee' }}>
       <Box sx={{ display: 'flex', alignItems: 'center' }}>
         <FormControlLabel label="Weather map layers" control={<Checkbox checked={visible.weatherMap} onChange={e => setVisible(v => ({ ...v, weatherMap: e.target.checked }))} />} />
