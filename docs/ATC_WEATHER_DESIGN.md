@@ -323,6 +323,12 @@ Important invariant:
 `routeScore` is used for "Best conditions" sorting and candidate retention.
 `coverageScore` remains ATC-only for the "Best ATC coverage" sort.
 
+The route-result Filters menu can narrow an existing search without running it
+again. ATC filters are minimum coverage, minimum enroute track, and whether
+departure and arrival are covered or live. Weather filters are minimum score,
+departure and arrival category, and on-target observations. A blank field
+keeps every route. These filters apply to the stops the search evaluated.
+
 ## Environmental Exclusions
 
 Rejected completed candidates are now summarized in a compact disclosure

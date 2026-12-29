@@ -6,6 +6,8 @@ import Typography from '@mui/material/Typography';
 import Breadcrumbs from '@mui/material/Breadcrumbs';
 import MenuItem from '@mui/material/MenuItem';
 import Button from '@mui/material/Button';
+import Checkbox from '@mui/material/Checkbox';
+import FormControlLabel from '@mui/material/FormControlLabel';
 import TextField from '@mui/material/TextField';
 import InputAdornment from '@mui/material/InputAdornment';
 import Popover from '@mui/material/Popover';
@@ -23,7 +25,8 @@ import { CATEGORY_COLORS, atcActive, prefersConditions } from '../Environment/de
 import { formatSky } from '../Environment/weather.mjs';
 import { simName } from '../util/utility.js';
 
-import IcaoSearch from './IcaoSearch.js'; 
+import IcaoSearch from './IcaoSearch.js';
+import { matchesEnvironment } from './routeFilters.mjs'; 
 
 const styles = {
   icon: {
@@ -254,6 +257,14 @@ const Results = React.memo((props) => {
   const [maxTime, setMaxTime] = React.useState('');
   const [filterIcaos, setFilterIcaos] = React.useState([]);
   const [filterExcludeIcaos, setFilterExcludeIcaos] = React.useState([]);
+  const [minAtc, setMinAtc] = React.useState('');
+  const [depAtc, setDepAtc] = React.useState('');
+  const [arrAtc, setArrAtc] = React.useState('');
+  const [minTrack, setMinTrack] = React.useState('');
+  const [minWeather, setMinWeather] = React.useState('');
+  const [depWx, setDepWx] = React.useState('');
+  const [arrWx, setArrWx] = React.useState('');
+  const [wxOnTarget, setWxOnTarget] = React.useState(false);
   const [nbDisplay, setNbDisplay] = React.useState(20);
   const initialSort = prefersConditions(props.results[0]?.environment?.policy) ? 'conditions' : 'payTime';
   const [filteredResults, setFilteredResults] = React.useState(() => [...props.results].sort(sortFunctions[initialSort]));
@@ -292,6 +303,7 @@ const Results = React.memo((props) => {
         || (maxTimeNb && elm.timeNb > maxTimeNb)
         || (filterIcaos.length && !filterIcaos.every(x => elm.icaos.includes(x.icao)))
         || (filterExcludeIcaos.length && !filterExcludeIcaos.every(x => !elm.icaos.includes(x.icao)))
+        || !matchesEnvironment(elm, { minAtc, depAtc, arrAtc, minTrack, minWeather, depWx, arrWx, wxOnTarget })
       );
     })
     r.sort(sortFunctions[sortBy]);
@@ -361,7 +373,7 @@ const Results = React.memo((props) => {
             onClose={filterResults}
             sx={{
               '& .MuiPaper-root': {
-                maxWidth: 300,
+                maxWidth: 360,
                 py: 1,
                 px: 2
               }
@@ -535,6 +547,60 @@ const Results = React.memo((props) => {
                   multiple
                 />
               </Grid>
+              {props.results.some(result => result.environment && atcActive(result.environment.policy)) && <Grid size={12}>
+                <Typography variant="body2" sx={{ mt: 0.5 }}>ATC</Typography>
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>Covered includes a future booking. Live means a controller is online now. Track is the enroute share.</Typography>
+                <Grid container spacing={1}>
+                <Grid size={6}>
+                  <TextField label="Min ATC" variant="outlined" value={minAtc} onChange={evt => setMinAtc(evt.target.value.replace(/[^0-9]/g, ''))} slotProps={{ inputLabel: { shrink: true }, input: { endAdornment: <InputAdornment position="end">%</InputAdornment> } }} size="small" sx={styles.filtersInput} />
+                </Grid>
+                <Grid size={6}>
+                  <TextField label="Min track" variant="outlined" value={minTrack} onChange={evt => setMinTrack(evt.target.value.replace(/[^0-9]/g, ''))} slotProps={{ inputLabel: { shrink: true }, input: { endAdornment: <InputAdornment position="end">%</InputAdornment> } }} size="small" sx={styles.filtersInput} />
+                </Grid>
+                <Grid size={6}>
+                  <TextField select label="Departure" value={depAtc} onChange={evt => setDepAtc(evt.target.value)} size="small" sx={styles.filtersInput}>
+                    <MenuItem value="">Any</MenuItem>
+                    <MenuItem value="covered">Covered</MenuItem>
+                    <MenuItem value="live">Live now</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid size={6}>
+                  <TextField select label="Arrival" value={arrAtc} onChange={evt => setArrAtc(evt.target.value)} size="small" sx={styles.filtersInput}>
+                    <MenuItem value="">Any</MenuItem>
+                    <MenuItem value="covered">Covered</MenuItem>
+                    <MenuItem value="live">Live now</MenuItem>
+                  </TextField>
+                </Grid>
+                </Grid>
+              </Grid>}
+              {props.results.some(result => result.environment?.policy?.weather && result.environment.policy.weather !== 'off') && <Grid size={12}>
+                <Typography variant="body2">Weather</Typography>
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>Category is the selected level or better, at every checked stop.</Typography>
+                <Grid container spacing={1}>
+                <Grid size={12}>
+                  <TextField label="Min weather score" variant="outlined" value={minWeather} onChange={evt => setMinWeather(evt.target.value.replace(/[^0-9]/g, ''))} slotProps={{ inputLabel: { shrink: true } }} size="small" sx={styles.filtersInput} />
+                </Grid>
+                <Grid size={6}>
+                  <TextField select label="Departure" value={depWx} onChange={evt => setDepWx(evt.target.value)} size="small" sx={styles.filtersInput}>
+                    <MenuItem value="">Any</MenuItem>
+                    <MenuItem value="VFR">VFR</MenuItem>
+                    <MenuItem value="MVFR">MVFR or better</MenuItem>
+                    <MenuItem value="IFR">IFR or better</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid size={6}>
+                  <TextField select label="Arrival" value={arrWx} onChange={evt => setArrWx(evt.target.value)} size="small" sx={styles.filtersInput}>
+                    <MenuItem value="">Any</MenuItem>
+                    <MenuItem value="VFR">VFR</MenuItem>
+                    <MenuItem value="MVFR">MVFR or better</MenuItem>
+                    <MenuItem value="IFR">IFR or better</MenuItem>
+                  </TextField>
+                </Grid>
+                <Grid size={12}>
+                  <FormControlLabel label="Only weather on target" control={<Checkbox size="small" checked={wxOnTarget} onChange={evt => setWxOnTarget(evt.target.checked)} />} />
+                </Grid>
+                </Grid>
+              </Grid>}
             </Grid>
             <Button variant="contained" color="primary" onClick={filterResults} sx={{ mt: 1 }}>Apply</Button>
           </Popover>

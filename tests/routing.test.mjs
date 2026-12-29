@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { runSearch } from '../src/Routing/routingCore.mjs';
+import { matchesEnvironment } from '../src/Routing/routeFilters.mjs';
 import { distanceNm } from '../src/Environment/geometry.mjs';
 
 // Both legacy and extracted implementations receive the SAME deterministic geometry adapter.
@@ -50,6 +51,20 @@ test('every emitted leg respects aircraft range, including final completion', ()
   const result = runSearch(data, { geo });
   assert.ok(result.results.length);
   for (const r of result.results) for (let i = 1; i < r.icaos.length; i++) assert.ok(Math.round(distanceNm(data.src[r.icaos[i - 1]].c, data.src[r.icaos[i]].c)) <= 65);
+});
+
+test('environment filters keep routes that meet the selected ATC and weather', () => {
+  const covered = { state: 'covered', confidence: 'mapped' };
+  const booked = { state: 'covered', confidence: 'booked' };
+  const vfr = { phase: 'departure', category: 'VFR', meets: true };
+  const ifr = { phase: 'arrival', category: 'IFR', meets: false };
+  const good = { environment: { coverageScore: 80, fraction: 0.9, unknown: false, weatherScore: 70, departures: [covered], arrivals: [covered], observations: [vfr, { ...ifr, meets: true, category: 'MVFR' }] } };
+  const bookedOnly = { environment: { coverageScore: 40, fraction: 0.2, unknown: false, weatherScore: 20, departures: [booked], arrivals: [{ state: 'uncovered' }], observations: [vfr, ifr] } };
+  assert.equal(matchesEnvironment(good, { minAtc: 70, depAtc: 'live', arrAtc: 'covered', minTrack: 80, minWeather: 60, depWx: 'VFR', arrWx: 'MVFR', wxOnTarget: true }), true);
+  assert.equal(matchesEnvironment(bookedOnly, { depAtc: 'live' }), false);
+  assert.equal(matchesEnvironment(bookedOnly, { depAtc: 'covered' }), true);
+  assert.equal(matchesEnvironment(bookedOnly, { arrWx: 'VFR' }), false);
+  assert.equal(matchesEnvironment(bookedOnly, {}), true);
 });
 
 test('regression: original search appended a destination leg beyond aircraft range', () => {
