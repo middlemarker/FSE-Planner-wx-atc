@@ -4,7 +4,6 @@ import L from 'leaflet';
 import { Box, Typography, Checkbox, FormControlLabel, IconButton, Popover, FormControl, Select, MenuItem, Slider, LinearProgress } from '@mui/material';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import AccessTimeIcon from '@mui/icons-material/AccessTime';
 import OpacityIcon from '@mui/icons-material/Opacity';
 import { ENVIRONMENT_API, useEnvironment } from '../Environment/EnvironmentProvider.js';
 import { formatController, matchControllers, sectorControllers } from '../Environment/vatsim.mjs';
@@ -14,6 +13,7 @@ import { formatVisibility, formatWind } from '../Environment/weather.mjs';
 import { coverageHatchSegments, coverageTileSample, effectiveNativeZoom, isUnsupportedZoomNotice, recolorCloudFractionPixels, tileHasVisibleCoverage } from './weatherTiles.mjs';
 import { layerProductTime, shortUpdated } from './layerTime.mjs';
 import { civilNightAlpha, sunElevationDeg, sunPosition } from './dayNight.mjs';
+import { pickWeatherFrame, RULER_HOURS, rulerClockLabel, rulerTargetMs } from './timeRuler.mjs';
 
 const cloudSymbols = { CLR: '○', SKC: '○', NSC: '○', NCD: '○', FEW: '◔', SCT: '◑', BKN: '◕', OVC: '●', VV: '⊗', OVX: '⊗', UNKNOWN: '?' };
 const WEATHER_TYPE_ORDER = [
@@ -462,12 +462,13 @@ export default function EnvironmentLayers({ map }) {
   }));
   React.useEffect(() => { try { localStorage.setItem('environmentLayersV1', JSON.stringify(visible)); } catch { /* Optional preference persistence. */ } }, [visible]);
   const [dayMinute, setDayMinute] = React.useState(() => Math.floor(Date.now() / 60000));
+  const [mapHours, setMapHours] = React.useState(0);
   React.useEffect(() => {
-    if (!visible.dayNight) return undefined;
+    if (!visible.dayNight && !visible.weatherMap) return undefined;
     const tick = () => setDayMinute(Math.floor(Date.now() / 60000));
     const timer = setInterval(tick, 30000);
     return () => clearInterval(timer);
-  }, [visible.dayNight]);
+  }, [visible.dayNight, visible.weatherMap]);
   React.useEffect(() => {
     if (!map || !visible.dayNight) return undefined;
     const pane = map.getPane('dayNight') || map.createPane('dayNight');
@@ -476,10 +477,10 @@ export default function EnvironmentLayers({ map }) {
     const shade = createCivilNightLayer({
       pane: 'dayNight',
       opacity: Math.max(0, Math.min(1, Number(visible.dayNightOpacity ?? 45) / 100)),
-      date: new Date(),
+      date: new Date(rulerTargetMs(Date.now(), mapHours)),
     }).addTo(map);
     return () => { shade.remove(); };
-  }, [map, visible.dayNight, visible.dayNightOpacity, dayMinute]);
+  }, [map, visible.dayNight, visible.dayNightOpacity, dayMinute, mapHours]);
   React.useEffect(() => {
     if (!visible.weatherMap) return undefined;
     const controller = new AbortController();
@@ -503,6 +504,7 @@ export default function EnvironmentLayers({ map }) {
       return { ...migrated, weatherSelections: buildWeatherSelections(layerCatalog, migrated), weatherCloudSource: 'mosaic' };
     });
   }, [layerCatalog, types]);
+  const weatherClock = mapHours === 0 ? 0 : dayMinute;
   React.useEffect(() => {
     const currentSelections = selectionsRef.current;
     if (!visible.weatherMap || !currentSelections) {
@@ -512,46 +514,99 @@ export default function EnvironmentLayers({ map }) {
     }
     const controller = new AbortController();
     const preferLatest = preferLatestRef.current;
+    const catalogLayers = layerCatalog?.layers || [];
+    const targetMs = rulerTargetMs(Date.now(), mapHours);
     const jobs = types.flatMap(type => {
       const selection = currentSelections[type.id];
-      if (!selection?.enabled || !selection.provider) return [];
-      return [({ type, selection })];
-    }).map(async ({ type, selection }) => {
+      if (!selection?.enabled) return [];
+      const providers = catalogLayers.filter(layer => layer.phenomenon === type.id && layer.available);
+      const ids = mapHours === 0 ? [selection.provider].filter(Boolean) : providers.map(layer => layer.id);
+      return ids.map(provider => ({ type, selection, provider }));
+    });
+    const requests = jobs.map(async ({ type, selection, provider }) => {
       setLayerLoadingCount(count => count + 1);
       try {
-        const timelineResponse = await fetch(`${ENVIRONMENT_API}/weather/layers/${encodeURIComponent(selection.provider)}/timeline`, { signal: controller.signal });
+        const timelineResponse = await fetch(`${ENVIRONMENT_API}/weather/layers/${encodeURIComponent(provider)}/timeline`, { signal: controller.signal });
         if (!timelineResponse.ok) throw new Error(`HTTP ${timelineResponse.status}`);
-        const timeline = await timelineResponse.json();
-        const frames = timeline.slices || [];
-        const slice = !preferLatest && frames.some(frame => frame.id === selection.slice) ? selection.slice : (timeline.selected || frames[0]?.id || '');
-        if (slice !== selection.slice) {
-          setVisible(current => {
-            const currentSelection = current.weatherSelections?.[type.id];
-            if (!currentSelection || currentSelection.provider !== selection.provider || currentSelection.slice === slice) return current;
-            return { ...current, weatherSelections: { ...current.weatherSelections, [type.id]: { ...currentSelection, slice } } };
-          });
-        }
-        if (!slice) return { id: type.id, timeline, manifest: null, slice, error: timeline.unavailableReason || 'No time slice is available.' };
-        const manifestResponse = await fetch(`${ENVIRONMENT_API}/weather/layers/${encodeURIComponent(selection.provider)}/${encodeURIComponent(slice)}/manifest`, { signal: controller.signal });
-        if (!manifestResponse.ok) throw new Error(`HTTP ${manifestResponse.status}`);
-        return { id: type.id, timeline, manifest: await manifestResponse.json(), slice, error: '' };
+        return { type, selection, provider, timeline: await timelineResponse.json(), error: '' };
       } catch (error) {
         if (error.name === 'AbortError') return null;
-        return { id: type.id, timeline: null, manifest: null, slice: selection.slice, error: error.message };
+        return { type, selection, provider, timeline: null, error: error.message };
       } finally {
         setLayerLoadingCount(count => Math.max(0, count - 1));
       }
     });
-    Promise.all(jobs).then(results => {
+    Promise.all(requests).then(async results => {
       if (controller.signal.aborted) return;
       preferLatestRef.current = false;
       const next = {};
-      for (const result of results) if (result) next[result.id] = result;
+      const byType = new Map();
+      for (const result of results) {
+        if (!result) continue;
+        const list = byType.get(result.type.id) || [];
+        list.push(result);
+        byType.set(result.type.id, list);
+      }
+      await Promise.all([...byType.entries()].map(async ([typeId, list]) => {
+        const selection = list[0].selection;
+        if (mapHours === 0) {
+          const result = list[0];
+          const timeline = result.timeline;
+          const frames = timeline?.slices || [];
+          const slice = !preferLatest && frames.some(frame => frame.id === selection.slice) ? selection.slice : (timeline?.selected || frames[0]?.id || '');
+          if (slice !== selection.slice) {
+            setVisible(current => {
+              const currentSelection = current.weatherSelections?.[typeId];
+              if (!currentSelection || currentSelection.provider !== selection.provider || currentSelection.slice === slice) return current;
+              return { ...current, weatherSelections: { ...current.weatherSelections, [typeId]: { ...currentSelection, slice } } };
+            });
+          }
+          if (result.error || !slice) {
+            next[typeId] = { provider: selection.provider, timeline, manifest: null, slice: slice || selection.slice, error: result.error || timeline?.unavailableReason || 'No time slice is available.' };
+            return;
+          }
+          try {
+            setLayerLoadingCount(count => count + 1);
+            const manifestResponse = await fetch(`${ENVIRONMENT_API}/weather/layers/${encodeURIComponent(selection.provider)}/${encodeURIComponent(slice)}/manifest`, { signal: controller.signal });
+            if (!manifestResponse.ok) throw new Error(`HTTP ${manifestResponse.status}`);
+            next[typeId] = { provider: selection.provider, timeline, manifest: await manifestResponse.json(), slice, error: '' };
+          } catch (error) {
+            if (error.name === 'AbortError') return;
+            next[typeId] = { provider: selection.provider, timeline, manifest: null, slice, error: error.message };
+          } finally {
+            setLayerLoadingCount(count => Math.max(0, count - 1));
+          }
+          return;
+        }
+        const picked = pickWeatherFrame(list.map(result => ({
+          id: result.provider,
+          kind: catalogLayers.find(layer => layer.id === result.provider)?.kind,
+          slices: result.timeline?.slices || [],
+        })), targetMs, { future: mapHours > 0 });
+        const clock = `${new Date(targetMs).toISOString().slice(11, 16)}Z`;
+        if (!picked) {
+          next[typeId] = { provider: selection.provider, timeline: null, manifest: null, slice: '', error: list.find(result => result.error)?.error || (mapHours > 0 ? `No forecast for ${clock}` : `No image for ${clock}`) };
+          return;
+        }
+        const timeline = list.find(result => result.provider === picked.provider)?.timeline || null;
+        try {
+          setLayerLoadingCount(count => count + 1);
+          const manifestResponse = await fetch(`${ENVIRONMENT_API}/weather/layers/${encodeURIComponent(picked.provider)}/${encodeURIComponent(picked.slice)}/manifest`, { signal: controller.signal });
+          if (!manifestResponse.ok) throw new Error(`HTTP ${manifestResponse.status}`);
+          next[typeId] = { provider: picked.provider, timeline, manifest: await manifestResponse.json(), slice: picked.slice, error: '' };
+        } catch (error) {
+          if (error.name === 'AbortError') return;
+          next[typeId] = { provider: picked.provider, timeline, manifest: null, slice: picked.slice, error: error.message };
+        } finally {
+          setLayerLoadingCount(count => Math.max(0, count - 1));
+        }
+      }));
+      if (controller.signal.aborted) return;
       setLayerViews(next);
-      setLayerError(results.find(result => result?.error)?.error || '');
+      setLayerError(Object.values(next).find(view => view?.error && !/^No (image|forecast) for /.test(view.error))?.error || '');
     });
     return () => controller.abort();
-  }, [visible.weatherMap, enabledSignature, layerReload, types]);
+  }, [visible.weatherMap, enabledSignature, layerReload, types, layerCatalog, mapHours, weatherClock]);
   React.useEffect(() => {
     for (const [name, z] of [['environmentSectors', 393], ['environmentWeather', 395]]) {
       const pane = map.getPane(name) || map.createPane(name);
@@ -682,7 +737,7 @@ export default function EnvironmentLayers({ map }) {
   const viewSignature = types.map(type => {
     const selection = selections?.[type.id];
     const view = layerViews[type.id];
-    return selection?.enabled ? `${type.id}:${selection.provider}:${view?.slice || ''}:${view?.manifest?.tile?.urlTemplate || view?.manifest?.image || ''}` : '';
+    return selection?.enabled ? `${type.id}:${view?.provider || selection.provider}:${view?.slice || ''}:${view?.manifest?.tile?.urlTemplate || view?.manifest?.image || ''}` : '';
   }).join('|');
   React.useEffect(() => {
     const removeAll = () => {
@@ -702,7 +757,7 @@ export default function EnvironmentLayers({ map }) {
       const manifest = view?.manifest;
       if (!selection?.enabled || !manifest) continue;
       active.add(type.id);
-      const signature = `${selection.provider}:${view.slice}:${manifest.tile?.urlTemplate || manifest.image || ''}`;
+      const signature = `${view.provider || selection.provider}:${view.slice}:${manifest.tile?.urlTemplate || manifest.image || ''}`;
       const existing = weatherRasterRef.current.get(type.id);
       if (existing?.signature === signature) continue;
       existing?.unbind?.();
@@ -765,7 +820,10 @@ export default function EnvironmentLayers({ map }) {
     const selection = selections?.[type.id];
     if (!selection?.enabled) continue;
     const view = layerViews[type.id];
-    if (view?.error) weatherNotices.push({ severity: 'error', text: `${type.label}: ${focusedNotice(view.error)}` });
+    if (view?.error) {
+      const missing = /^No (image|forecast) for /.test(view.error);
+      weatherNotices.push({ severity: missing ? 'warning' : 'error', text: `${type.label}: ${focusedNotice(view.error)}` });
+    }
     for (const warning of view?.manifest?.warnings || []) {
       if (isStandingNote(warning)) continue;
       weatherNotices.push({ severity: 'warning', text: `${type.label}: ${focusedNotice(warning)}` });
@@ -792,6 +850,25 @@ export default function EnvironmentLayers({ map }) {
   return <Box sx={{ mt: 2, borderTop: '1px solid #ddd', pt: 1 }}>
     {map && progressBar && createPortal(
       <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 650, pointerEvents: 'none' }}>{progressBar}</Box>,
+      map.getContainer(),
+    )}
+    {map && (visible.dayNight || visible.weatherMap) && createPortal(
+      <Box sx={{ position: 'absolute', left: '50%', bottom: 16, transform: 'translateX(-50%)', zIndex: 650, width: 'min(480px, calc(100% - 32px))', px: 2, pt: 0.75, pb: 0.25, bgcolor: 'rgba(255,255,255,0.94)', borderRadius: 1, boxShadow: 1 }}>
+        <Typography variant="caption" sx={{ display: 'block', textAlign: 'center', lineHeight: 1.2 }}>{rulerClockLabel(dayMinute * 60000, mapHours)}</Typography>
+        <Slider
+          size="small"
+          min={-RULER_HOURS}
+          max={RULER_HOURS}
+          step={1}
+          value={mapHours}
+          marks={[{ value: -12, label: '−12' }, { value: -6, label: '−6' }, { value: 0, label: 'Live' }, { value: 6, label: '+6' }, { value: 12, label: '+12' }]}
+          valueLabelDisplay="auto"
+          valueLabelFormat={value => rulerClockLabel(Date.now(), value)}
+          onChange={(event, value) => setMapHours(value)}
+          aria-label="Map time"
+          sx={{ mt: 0.5, mb: 0, '& .MuiSlider-markLabel': { fontSize: '0.65rem' } }}
+        />
+      </Box>,
       map.getContainer(),
     )}
     {progressBar && <Box sx={{ mb: 0.5 }}>{React.cloneElement(progressBar)}</Box>}
@@ -863,9 +940,6 @@ export default function EnvironmentLayers({ map }) {
           if (!selection || !providers.length) return null;
           const providerId = providers.some(layer => layer.id === selection.provider) ? selection.provider : providers[0].id;
           const view = layerViews[type.id];
-          const frames = selection.enabled && view?.timeline?.layer === providerId ? view.timeline.slices || [] : [];
-          const frame = frames.find(item => item.id === (view?.slice || selection.slice)) || frames[0] || null;
-          const frameIndex = Math.max(0, frames.findIndex(item => item.id === frame?.id));
           return <Box key={type.id}>
             <FormControlLabel
               label={layerLabel(type.label, selection.enabled ? layerProductTime(view, now) : '')}
@@ -881,20 +955,6 @@ export default function EnvironmentLayers({ map }) {
                   {providers.map(provider => <MenuItem key={provider.id} value={provider.id}>{provider.providerLabel}</MenuItem>)}
                 </Select>
               </FormControl>}
-              {frames.length > 1 && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1 }}>
-                <AccessTimeIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
-                <Slider
-                  size="small"
-                  min={0}
-                  max={frames.length - 1}
-                  step={1}
-                  value={frameIndex}
-                  valueLabelDisplay="auto"
-                  valueLabelFormat={index => frames[index]?.label || ''}
-                  onChange={(event, value) => updateSelection(type.id, { slice: frames[value]?.id || selection.slice })}
-                  aria-label={`${type.label} time`}
-                />
-              </Box>}
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1 }}>
                 <OpacityIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
                 <Slider

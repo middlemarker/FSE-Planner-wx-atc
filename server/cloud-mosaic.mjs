@@ -9,7 +9,7 @@ const CAPABILITIES_URL = `${WMS}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabiliti
 // Live nowCOAST GMGSI longwave extent. The older 60° description is short of this edge.
 export const GMGSI_LATITUDE_LIMIT = 72.74;
 
-const gmgsiTimeCache = { time: null, checkedAt: 0 };
+const gmgsiTimeCache = { times: null, checkedAt: 0 };
 const tileCache = new Map();
 const stripJobs = new Map();
 const STRIP_TILES = 4;
@@ -78,33 +78,63 @@ export function gmgsiMapUrl(bounds, time, crs = 'EPSG:4326') {
   return `${WMS}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=global_longwave_imagery_mosaic&STYLES=reflectance&FORMAT=image/png&TRANSPARENT=true&WIDTH=${width}&HEIGHT=${height}&CRS=${crs}&BBOX=${bbox}${timeQuery}`;
 }
 
-export function gmgsiTimeFromCapabilities(xml) {
-  const layer = String(xml).split('<Name>global_longwave_imagery_mosaic</Name>')[1] || '';
-  const values = layer.match(/<Dimension name="time"[^>]*>([^<]+)<\/Dimension>/)?.[1]
-    .split(',')
-    .map(value => value.trim())
-    .filter(Boolean) || [];
-  return values.at(-1) || layer.match(/default="([^"]+)"/)?.[1] || null;
+function periodMs(period) {
+  const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(period || '');
+  if (!match) return 0;
+  return ((Number(match[1] || 0) * 60 + Number(match[2] || 0)) * 60 + Number(match[3] || 0)) * 1000;
 }
 
-export async function gmgsiLatestTime(fetchImpl = fetch) {
+export function expandTimeRange(start, end, period, limit = 36) {
+  const startMs = Date.parse(start);
+  const endMs = Date.parse(end);
+  const step = periodMs(period);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs || step < 60 * 1000) return [];
+  const times = [];
+  for (let time = endMs; time >= startMs && times.length < limit; time -= step) times.push(new Date(time).toISOString());
+  return times.reverse();
+}
+
+export function gmgsiTimesFromCapabilities(xml) {
+  const layer = String(xml).split('<Name>global_longwave_imagery_mosaic</Name>')[1] || '';
+  const body = layer.match(/<Dimension name="time"[^>]*>([^<]+)<\/Dimension>/)?.[1]?.trim() || '';
+  const fallback = layer.match(/default="([^"]+)"/)?.[1] || null;
+  if (!body) return fallback ? [fallback] : [];
+  if (body.includes('/')) {
+    const [start, end, period] = body.split('/').map(part => part.trim());
+    const expanded = expandTimeRange(start, end, period);
+    return expanded.length ? expanded : (fallback ? [fallback] : []);
+  }
+  const values = body.split(',').map(value => value.trim()).filter(Boolean);
+  return values.length ? values : (fallback ? [fallback] : []);
+}
+
+export function gmgsiTimeFromCapabilities(xml) {
+  return gmgsiTimesFromCapabilities(xml).at(-1) || null;
+}
+
+export async function gmgsiListedTimes(fetchImpl = fetch) {
   const cacheable = fetchImpl === fetch;
-  if (cacheable && gmgsiTimeCache.time && Date.now() - gmgsiTimeCache.checkedAt < 10 * 60 * 1000) return gmgsiTimeCache.time;
+  if (cacheable && gmgsiTimeCache.times && Date.now() - gmgsiTimeCache.checkedAt < 10 * 60 * 1000) return gmgsiTimeCache.times;
   try {
     const response = await fetchImpl(CAPABILITIES_URL, {
       signal: AbortSignal.timeout(15000),
       headers: { 'User-Agent': 'FSE-Planner-wx-atc', Accept: 'application/xml' },
     });
-    if (!response.ok) return null;
-    const time = gmgsiTimeFromCapabilities(await response.text());
-    if (cacheable && time) {
-      gmgsiTimeCache.time = time;
+    if (!response.ok) return [];
+    const times = gmgsiTimesFromCapabilities(await response.text());
+    if (cacheable && times.length) {
+      gmgsiTimeCache.times = times;
       gmgsiTimeCache.checkedAt = Date.now();
     }
-    return time;
+    return times;
   } catch {
-    return null;
+    return [];
   }
+}
+
+export async function gmgsiLatestTime(fetchImpl = fetch) {
+  const times = await gmgsiListedTimes(fetchImpl);
+  return times.at(-1) || null;
 }
 
 function sampleBrightness(image, longitude, latitude) {

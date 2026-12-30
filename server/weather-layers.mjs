@@ -1,4 +1,5 @@
-import { cloudTileNeeds, GMGSI_LATITUDE_LIMIT, gmgsiLatestTime } from './cloud-mosaic.mjs';
+import { cloudTileNeeds, GMGSI_LATITUDE_LIMIT, gmgsiLatestTime, gmgsiListedTimes } from './cloud-mosaic.mjs';
+import { gibsTimeToken, instantFromSliceId, sliceIdForInstant } from '../src/MapLayers/timeRuler.mjs';
 
 const NASA_GIBS_ATTRIBUTION = 'NASA Global Imagery Browse Services (GIBS), part of NASA ESDIS';
 const NOAA_GMGSI_ATTRIBUTION = 'NOAA/NESDIS Global Mosaic of Geostationary Satellite Imagery, via nowCOAST';
@@ -344,7 +345,35 @@ async function rainviewerMetadata(fetchImpl = fetch) {
 
 function rainviewerFrames(data, mode = 'past') {
   const frames = mode === 'nowcast' ? data.radar?.nowcast || [] : data.radar?.past || [];
-  return [...frames].slice(mode === 'nowcast' ? 0 : -8);
+  return [...frames];
+}
+
+const RULER_PAST_MS = 12 * 60 * 60 * 1000;
+
+function observationSteps(latestMs, now, stepMs) {
+  if (!Number.isFinite(latestMs)) return [];
+  const earliest = now - RULER_PAST_MS;
+  const steps = [];
+  for (let time = latestMs; time >= earliest && steps.length < 48; time -= stepMs) steps.push(time);
+  return steps.reverse();
+}
+
+function timedSlice(layer, id, valid, quality, now, label) {
+  return {
+    id,
+    label: label || `${valid.slice(11, 16)}Z`,
+    valid_start: valid,
+    valid_end: valid,
+    model_run_time: null,
+    published_at: null,
+    retrieved_at: null,
+    manifest_generated_at: nowIso(now),
+    time_label: label || valid,
+    age_label: `${valid.slice(11, 16)}Z`,
+    stale: false,
+    time_quality: quality,
+    manifest_url: `/api/environment/v1/weather/layers/${layer.id}/${id}/manifest`,
+  };
 }
 
 export function weatherLayerCatalog() {
@@ -405,50 +434,55 @@ export async function weatherLayerTimeline(layerId, { now = Date.now(), fetchImp
     };
   }
   if (layer.source?.type === 'cloud-mosaic') {
-    const frame = await cloudMosaicFrame(layer.source, fetchImpl, now);
-    const time = frame.gmgsiTime;
-    return {
-      schemaVersion: 1,
-      layer: layer.id,
-      selected: 'latest',
-      slices: [{
-        id: 'latest',
-        label: time ? `${time.slice(11, 16)}Z` : 'Latest',
-        valid_start: time,
-        valid_end: time,
-        model_run_time: null,
-        published_at: null,
-        retrieved_at: null,
-        manifest_generated_at: nowIso(now),
-        time_label: time ? `Infrared ${time}` : 'Latest infrared hour',
-        age_label: time ? `${time.slice(11, 16)}Z` : 'Latest',
-        stale: null,
-        time_quality: time ? 'provider_dimension_time' : 'provider_default_time',
-        manifest_url: `/api/environment/v1/weather/layers/${layer.id}/latest/manifest`,
-      }],
-      generatedAt: nowIso(now),
-    };
-  }
-  const frame = layer.source?.type === 'gibs' ? await gibsFrame(layer.source, fetchImpl, now) : null;
-  return {
-    schemaVersion: 1,
-    layer: layer.id,
-    selected: 'latest',
-    slices: [{
+    const listed = await gmgsiListedTimes(fetchImpl);
+    const time = listed.at(-1) || null;
+    const earliest = now - RULER_PAST_MS;
+    const hours = listed.filter(value => {
+      const ms = Date.parse(value);
+      return Number.isFinite(ms) && ms >= earliest && ms <= now + 5 * 60 * 1000;
+    });
+    const slices = hours.map(value => timedSlice(layer, sliceIdForInstant(Date.parse(value)), new Date(value).toISOString(), 'provider_dimension_time', now, `Infrared ${value}`));
+    slices.push({
       id: 'latest',
-      label: frame?.complete ? frame.timeToken : 'Latest',
-      valid_start: frame?.validStart || null,
-      valid_end: frame?.validEnd || null,
+      label: time ? `${String(time).slice(11, 16)}Z` : 'Latest',
+      valid_start: time ? new Date(time).toISOString() : null,
+      valid_end: time ? new Date(time).toISOString() : null,
       model_run_time: null,
       published_at: null,
       retrieved_at: null,
       manifest_generated_at: nowIso(now),
-      time_label: frame?.complete ? `Daily composite ${frame.timeToken} UTC` : (frame?.validStart ? `Valid ${frame.validStart}` : 'Latest provider default time'),
-      age_label: frame?.complete ? frame.timeToken : (frame?.validStart ? frame.validStart.slice(11, 16) + 'Z' : 'Latest'),
+      time_label: time ? `Infrared ${time}` : 'Latest infrared hour',
+      age_label: time ? `${String(time).slice(11, 16)}Z` : 'Latest',
       stale: null,
-      time_quality: frame?.timeQuality || 'provider_default_time',
+      time_quality: time ? 'provider_dimension_time' : 'provider_default_time',
       manifest_url: `/api/environment/v1/weather/layers/${layer.id}/latest/manifest`,
-    }],
+    });
+    return { schemaVersion: 1, layer: layer.id, selected: 'latest', slices, generatedAt: nowIso(now) };
+  }
+  const frame = layer.source?.type === 'gibs' ? await gibsFrame(layer.source, fetchImpl, now) : null;
+  const latestSlice = {
+    id: 'latest',
+    label: frame?.complete ? frame.timeToken : 'Latest',
+    valid_start: frame?.validStart || null,
+    valid_end: frame?.validEnd || null,
+    model_run_time: null,
+    published_at: null,
+    retrieved_at: null,
+    manifest_generated_at: nowIso(now),
+    time_label: frame?.complete ? `Daily composite ${frame.timeToken} UTC` : (frame?.validStart ? `Valid ${frame.validStart}` : 'Latest provider default time'),
+    age_label: frame?.complete ? frame.timeToken : (frame?.validStart ? frame.validStart.slice(11, 16) + 'Z' : 'Latest'),
+    stale: null,
+    time_quality: frame?.timeQuality || 'provider_default_time',
+    manifest_url: `/api/environment/v1/weather/layers/${layer.id}/latest/manifest`,
+  };
+  const steps = layer.source?.type === 'gibs' && layer.source.timePolicy !== 'complete_daily'
+    ? observationSteps(Date.parse(frame?.validStart || ''), now, 30 * 60 * 1000).map(ms => timedSlice(layer, sliceIdForInstant(ms), new Date(ms).toISOString(), 'provider_time_step', now))
+    : [];
+  return {
+    schemaVersion: 1,
+    layer: layer.id,
+    selected: 'latest',
+    slices: [...steps, latestSlice],
     generatedAt: nowIso(now),
   };
 }
@@ -496,10 +530,12 @@ export async function weatherLayerManifest(layerId, sliceId, { now = Date.now(),
       source_sha256: null,
     };
   }
-  if (sliceId !== 'latest') return null;
+  const requestedMs = sliceId === 'latest' ? null : instantFromSliceId(sliceId);
+  if (sliceId !== 'latest' && requestedMs == null) return null;
+  if (layer.source?.timePolicy === 'complete_daily' && sliceId !== 'latest') return null;
   if (layer.source?.type === 'cloud-mosaic') {
     const frame = await cloudMosaicFrame(layer.source, fetchImpl, now);
-    const time = frame.gmgsiTime;
+    const time = requestedMs == null ? frame.gmgsiTime : new Date(requestedMs).toISOString();
     return {
       schemaVersion: 1,
       layer: layer.id,
@@ -523,7 +559,7 @@ export async function weatherLayerManifest(layerId, sliceId, { now = Date.now(),
       bounds: [-180, -85.0511, 180, 85.0511],
       grid_registration: 'web_mercator_tile',
       height_reference: null,
-      tile: tileTemplate(layer, 'latest'),
+      tile: tileTemplate(layer, sliceId),
       defaultOpacity: layer.defaultOpacity,
       legend: { label: layer.legend },
       warnings: mosaicWarnings(frame),
@@ -537,7 +573,8 @@ export async function weatherLayerManifest(layerId, sliceId, { now = Date.now(),
       source_sha256: null,
     };
   }
-  const frame = layer.source?.type === 'gibs' ? await gibsFrame(layer.source, fetchImpl, now) : null;
+  const frame = layer.source?.type === 'gibs' && requestedMs == null ? await gibsFrame(layer.source, fetchImpl, now) : null;
+  const valid = requestedMs == null ? (frame?.validStart || null) : new Date(requestedMs).toISOString();
   return {
     schemaVersion: 1,
     layer: layer.id,
@@ -548,20 +585,20 @@ export async function weatherLayerManifest(layerId, sliceId, { now = Date.now(),
     product_version: null,
     data_kind: layer.source.dataKind,
     phenomenon: layer.phenomenon,
-    valid_start: frame?.validStart || null,
-    valid_end: frame?.validEnd || null,
+    valid_start: valid,
+    valid_end: requestedMs == null ? (frame?.validEnd || null) : valid,
     model_run_time: null,
     published_at: null,
     retrieved_at: null,
     manifest_generated_at: generatedAt,
-    time_label: frame?.complete ? `Daily composite ${frame.timeToken} UTC` : (frame?.validStart ? `Valid ${frame.validStart}` : 'Latest provider default time'),
-    time_quality: frame?.timeQuality || 'provider_default_time',
+    time_label: frame?.complete ? `Daily composite ${frame.timeToken} UTC` : (valid ? `Valid ${valid}` : 'Latest provider default time'),
+    time_quality: requestedMs == null ? (frame?.timeQuality || 'provider_default_time') : 'provider_time_step',
     units: layer.source.units,
     crs: 'EPSG:3857',
     bounds: [-180, -85.0511, 180, 85.0511],
     grid_registration: 'web_mercator_tile',
     height_reference: null,
-    tile: tileTemplate(layer, 'latest'),
+    tile: tileTemplate(layer, sliceId),
     defaultOpacity: layer.defaultOpacity,
     legend: { label: layer.legend },
     warnings: gibsWarnings(layer, frame),
@@ -587,7 +624,8 @@ export async function weatherLayerTileSource(layerId, sliceId, z, x, y, { now = 
   const maxZoom = layer.source?.maxNativeZoom ?? zoom;
   if (!Number.isInteger(zoom) || zoom < minZoom || zoom > maxZoom) return null;
   if (!Number.isInteger(tileX) || !Number.isInteger(tileY) || tileX < 0 || tileY < 0) return null;
-  if (layer.source?.type === 'cloud-mosaic' && sliceId === 'latest') {
+  const requestedMs = sliceId === 'latest' ? null : instantFromSliceId(sliceId);
+  if (layer.source?.type === 'cloud-mosaic' && (sliceId === 'latest' || requestedMs != null)) {
     const world = 2 ** zoom;
     if (tileY >= world) return null;
     const frame = await cloudMosaicFrame(layer.source, fetchImpl, now);
@@ -598,7 +636,7 @@ export async function weatherLayerTileSource(layerId, sliceId, z, x, y, { now = 
       x: tileX,
       y: tileY,
       needs: cloudTileNeeds(zoom, tileY),
-      gmgsiTime: frame.gmgsiTime,
+      gmgsiTime: requestedMs == null ? frame.gmgsiTime : new Date(requestedMs).toISOString(),
       modisUrl: gibsTileUrl(layer.source.layer, frame.modis.timeToken, zoom, tileX, tileY),
     };
   }
@@ -606,6 +644,12 @@ export async function weatherLayerTileSource(layerId, sliceId, z, x, y, { now = 
     const frame = await gibsFrame(layer.source, fetchImpl, now);
     return {
       url: gibsTileUrl(layer.source.layer, frame.timeToken, zoom, tileX, tileY),
+      contentType: 'image/png',
+    };
+  }
+  if (layer.source?.type === 'gibs' && requestedMs != null && layer.source.timePolicy !== 'complete_daily') {
+    return {
+      url: gibsTileUrl(layer.source.layer, gibsTimeToken(requestedMs), zoom, tileX, tileY),
       contentType: 'image/png',
     };
   }

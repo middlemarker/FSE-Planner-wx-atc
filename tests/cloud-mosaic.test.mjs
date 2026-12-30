@@ -8,11 +8,13 @@ import {
   gmgsiMapUrl,
   gmgsiRequestBounds,
   gmgsiTimeFromCapabilities,
+  gmgsiTimesFromCapabilities,
   pixelLatitude,
   renderCloudMosaicTile,
   tileGeographicBounds,
 } from '../server/cloud-mosaic.mjs';
-import { weatherLayerCatalog, weatherLayerManifest, weatherLayerTileSource } from '../server/weather-layers.mjs';
+import { weatherLayerCatalog, weatherLayerManifest, weatherLayerTileSource, weatherLayerTimeline } from '../server/weather-layers.mjs';
+import { sliceIdForInstant } from '../src/MapLayers/timeRuler.mjs';
 
 function findTileY(z, predicate) {
   for (let y = 0; y < 2 ** z; y += 1) {
@@ -129,6 +131,13 @@ test('GMGSI map request uses latitude-longitude order and the latest hour', () =
   assert.match(mercator, /WIDTH=1024/);
   assert.match(mercator, /BBOX=0\.00,100\.00,400\.00,500\.00/);
   assert.match(url, /TIME=2026-11-26T19%3A00%3A00\.000Z/);
+  const range = '<Name>global_longwave_imagery_mosaic</Name><Dimension name="time" default="2026-12-30T08:00:00.000Z">2026-12-30T06:00:00.000Z/2026-12-30T08:00:00.000Z/PT1H</Dimension>';
+  assert.deepEqual(gmgsiTimesFromCapabilities(range), [
+    '2026-12-30T06:00:00.000Z',
+    '2026-12-30T07:00:00.000Z',
+    '2026-12-30T08:00:00.000Z',
+  ]);
+  assert.equal(gmgsiTimeFromCapabilities(range), '2026-12-30T08:00:00.000Z');
   assert.match(url, /LAYERS=global_longwave_imagery_mosaic/);
 });
 
@@ -184,6 +193,12 @@ test('cloud mosaic manifest names both sources and skips infrared outside the ba
   const edgeSource = await weatherLayerTileSource('cloud_cover_mosaic', 'latest', 6, 4, edge, { now, fetchImpl });
   assert.equal(polarSource.needs, 'modis');
   assert.equal(midSource.needs, 'gmgsi');
+  const timeline = await weatherLayerTimeline('cloud_cover_mosaic', { now, fetchImpl });
+  const hourId = sliceIdForInstant(Date.parse('2026-11-26T18:00:00.000Z'));
+  assert.equal(timeline.selected, 'latest');
+  assert.ok(timeline.slices.some(slice => slice.id === hourId));
+  const older = await weatherLayerTileSource('cloud_cover_mosaic', hourId, 6, 10, mid, { now, fetchImpl });
+  assert.equal(older.gmgsiTime, '2026-11-26T18:00:00.000Z');
   assert.equal(edgeSource.needs, 'both');
   assert.match(polarSource.modisUrl, /MODIS_Terra_Cloud_Fraction_Day\/default\/2026-11-25\//);
   assert.equal(await weatherLayerTileSource('cloud_cover_mosaic', 'latest', 8, 0, 0, { now, fetchImpl }), null);

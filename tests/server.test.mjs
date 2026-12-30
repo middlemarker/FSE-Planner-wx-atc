@@ -6,6 +6,7 @@ import { weatherFromCsv, weatherFromMetarText, mergeWeather, parseCsv } from '..
 import { createEnvironmentServer } from '../server/index.mjs';
 import { completeDailyTimeToken, weatherLayerCatalog, weatherLayerImageSource, weatherLayerManifest, weatherLayerTileSource, weatherLayerTimeline } from '../server/weather-layers.mjs';
 import { cloudFractionPercent, coverageHatchSegments, coverageTileSample, coverageZoomLadder, effectiveNativeZoom, isUnsupportedZoomNotice, recolorCloudFractionPixels, tileHasVisibleCoverage } from '../src/MapLayers/weatherTiles.mjs';
+import { sliceIdForInstant } from '../src/MapLayers/timeRuler.mjs';
 
 function weatherLayerFetchStub(url, init = {}) {
   if (String(url).includes('gibs.earthdata.nasa.gov')) return Promise.resolve(new Response('', {
@@ -119,6 +120,9 @@ test('weather layer catalog exposes honest availability and tile metadata', asyn
   assert.equal(manifest.tile.urlTemplate, '/weather/layers/precipitation_recent/latest/tile/{z}/{x}/{y}.png');
   assert.equal(weatherLayerImageSource('precipitation_recent', 'latest'), null);
   assert.match((await weatherLayerTileSource('precipitation_recent', 'latest', 2, 1, 1, { fetchImpl: weatherLayerFetchStub })).url, /IMERG_Precipitation_Rate_30min\/default\/default\//);
+  const pastHour = sliceIdForInstant(Date.parse('2026-10-20T12:00:00Z'));
+  assert.match((await weatherLayerTileSource('precipitation_recent', pastHour, 2, 1, 1, { fetchImpl: weatherLayerFetchStub })).url, /2026-10-20T12/);
+  assert.equal(await weatherLayerManifest('cloud_cover_daily', pastHour, { fetchImpl: weatherLayerFetchStub }), null);
   const forecastTimeline = await weatherLayerTimeline('precipitation_forecast', { fetchImpl: weatherLayerFetchStub });
   assert.equal(forecastTimeline.selected, 'futureframe');
   const forecast = await weatherLayerManifest('precipitation_forecast', 'futureframe', { fetchImpl: weatherLayerFetchStub });
