@@ -38,6 +38,7 @@ import CustomAreaPopup from './Components/CustomArea.js';
 import Storage from '../Storage.js';
 import log from '../util/logger.js';
 import { apiHits, hideAirport, wrapNb } from "../util/utility.js";
+import { ownerAircraftNeedingRepair } from "../util/ownerRepair.mjs";
 
 import aircrafts from "../data/aircraft.json";
 
@@ -404,6 +405,7 @@ function UpdatePopup(props) {
   const [jobsNb, setJobsNb] = React.useState(0);
   const [flightNb, setFlightNb] = React.useState(0);
   const [planesNb, setPlanesNb] = React.useState(0);
+  const [planesRepair, setPlanesRepair] = React.useState(() => storage.get('planesRepair', []));
   const { readString } = usePapaParse();
   const { persist } = props.settings.update;
 
@@ -699,8 +701,14 @@ function UpdatePopup(props) {
         // Update model
         storage.set('planeModel', planeModel);
         storage.set('planeUser', planeUser);
-        // Close popup
+        const repair = ownerAircraftNeedingRepair(list1, list2, username, planeUser);
+        storage.set('planesRepair', repair);
+        setPlanesRepair(repair);
         setLoading(false);
+        if (repair.length) {
+          setExpanded('panel3');
+          return;
+        }
         if ( ! persist ) {
           handleClose();
         } else {
@@ -717,6 +725,8 @@ function UpdatePopup(props) {
     props.setPlanes({});
     storage.remove('planes');
     storage.remove('planesTime');
+    storage.remove('planesRepair');
+    setPlanesRepair([]);
     setPlanesTime(null);
     // Close popup
     setLoading(false);
@@ -1059,6 +1069,12 @@ function UpdatePopup(props) {
                 value={planeUser}
                 sx={{ mt: 2 }}
               />
+              {planesRepair.length > 0 && <Alert severity="warning" sx={{ mt: 2 }}>
+                <Typography variant="body2">Owner aircraft needing repair</Typography>
+                {planesRepair.map(plane => <Typography key={plane.id} variant="body2">
+                  {plane.reg} {plane.model} at {plane.location}{plane.home && plane.home !== plane.location ? `, home ${plane.home}` : ''}
+                </Typography>)}
+              </Alert>}
             </AccordionDetails>
           </Accordion>
 

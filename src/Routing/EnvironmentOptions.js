@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Typography, ToggleButton, ToggleButtonGroup, TextField, MenuItem, Slider, FormControlLabel, Checkbox, Alert, Button, InputAdornment } from '@mui/material';
 import { atcActive, CATEGORY_ORDER, CLOUD_ORDER, categorySpan, cloudSpan, WEATHER_BASES, WEATHER_SOURCES, DEFAULT_WEATHER_TARGET } from '../Environment/defaults.mjs';
+import { applyScoreShare, scoreShares } from '../Environment/scoreWeights.mjs';
 
 const buttonSx = { flex: 1, py: 0.4, fontSize: '0.75rem', lineHeight: 1.3, textTransform: 'none' };
 
@@ -35,13 +36,13 @@ function Section({ title, children, open = false }) {
   </Box>;
 }
 
-function Importance({ label, value, share, onChange }) {
+function Importance({ label, value, onChange }) {
   return <Box sx={{ px: 0.5 }}>
     <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
       <Typography variant="caption">{label}</Typography>
-      <Typography variant="caption">{share}% of the score</Typography>
+      <Typography variant="caption">{value}%</Typography>
     </Box>
-    <Slider size="small" min={0} max={100} step={5} value={value} valueLabelDisplay="auto" valueLabelFormat={() => `${share}%`} onChange={(_, next) => onChange(next)} />
+    <Slider size="small" min={0} max={100} step={1} value={value} valueLabelDisplay="auto" valueLabelFormat={next => `${next}%`} onChange={(_, next) => onChange(next)} />
   </Box>;
 }
 
@@ -147,7 +148,13 @@ export default function EnvironmentOptions({ value, onChange, environment }) {
     value.enroute !== 'off' && ['enrouteWeight', 'Route ATC'],
     value.weather !== 'off' && ['weatherWeight', 'Weather'],
   ].filter(Boolean);
-  const impactTotal = impacts.reduce((sum, [key]) => sum + (Number(value[key]) || 0), 0);
+  const weightShares = scoreShares(impacts.map(([key]) => value[key]));
+  const setWeightShare = (index, next) => {
+    const weights = applyScoreShare(impacts.map(([key]) => value[key]), index, next);
+    const patch = {};
+    impacts.forEach(([key], item) => { patch[key] = weights[item]; });
+    onChange({ ...value, ...patch });
+  };
   const departureTarget = value.departureWeather || DEFAULT_WEATHER_TARGET;
   return <Box sx={{ my: 2, display: 'grid', gap: 1.5 }}>
     <Box sx={{ p: 1.5, border: '1px solid #ddd', borderRadius: 1 }}>
@@ -208,9 +215,9 @@ export default function EnvironmentOptions({ value, onChange, environment }) {
     </Box>
     {impacts.length > 1 && <Box sx={{ p: 1.5, border: '1px solid #ddd', borderRadius: 1 }}>
       <Typography variant="subtitle1">Ranking</Typography>
-      <Typography variant="caption" display="block" sx={{ mb: 1 }}>These sliders split the route score between active preferences. For example, 70% Weather / 30% ATC means weather matters more when sorting. Require still filters routes even if its slider is 0%.</Typography>
+      <Typography variant="caption" display="block" sx={{ mb: 1 }}>Each slider is that factor's share of the route score. The shares always add up to 100%. Require still filters routes when its share is 0%.</Typography>
       <Section title="Score weights" open>
-        {impacts.map(([key, label]) => <Importance key={key} label={label} value={Number(value[key]) || 0} share={impactTotal ? Math.round(100 * (Number(value[key]) || 0) / impactTotal) : 0} onChange={next => set(key, next)} />)}
+        {impacts.map(([key, label], index) => <Importance key={key} label={label} value={weightShares[index]} onChange={next => setWeightShare(index, next)} />)}
       </Section>
     </Box>}
     {Object.keys(environment.errors).length > 0 && <Alert severity="warning">Live data unavailable: {Object.keys(environment.errors).join(', ')}. The last successful reports stay visible with their times.</Alert>}

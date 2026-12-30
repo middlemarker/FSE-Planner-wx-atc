@@ -23,9 +23,16 @@ const WEATHER_TYPE_ORDER = [
   { id: 'precipitation', label: 'Precipitation', stack: 430, defaultLayer: 'precipitation_recent' },
 ];
 const weatherLayerDefaults = { weatherMap: false, weatherSelections: null };
+const DAY_NIGHT_OPACITY = 20;
 function preferences() {
-  try { return { vatsim: false, weather: false, dayNight: false, dayNightOpacity: 45, ...weatherLayerDefaults, ...JSON.parse(localStorage.getItem('environmentLayersV1') || '{}') }; }
-  catch { return { vatsim: false, weather: false, dayNight: false, dayNightOpacity: 45, ...weatherLayerDefaults }; }
+  const defaults = { vatsim: false, weather: false, dayNight: false, dayNightOpacity: DAY_NIGHT_OPACITY, ...weatherLayerDefaults };
+  try {
+    const stored = JSON.parse(localStorage.getItem('environmentLayersV1') || '{}');
+    // 45 was the previous built-in night shade. Keep an explicit choice.
+    if (stored.dayNightOpacity === 45) stored.dayNightOpacity = DAY_NIGHT_OPACITY;
+    return { ...defaults, ...stored };
+  }
+  catch { return defaults; }
 }
 function weatherTypes(catalog) {
   const listed = catalog?.types?.length ? catalog.types : WEATHER_TYPE_ORDER;
@@ -476,7 +483,7 @@ export default function EnvironmentLayers({ map }) {
     pane.style.pointerEvents = 'none';
     const shade = createCivilNightLayer({
       pane: 'dayNight',
-      opacity: Math.max(0, Math.min(1, Number(visible.dayNightOpacity ?? 45) / 100)),
+      opacity: Math.max(0, Math.min(1, Number(visible.dayNightOpacity ?? DAY_NIGHT_OPACITY) / 100)),
       date: new Date(rulerTargetMs(Date.now(), mapHours)),
     }).addTo(map);
     return () => { shade.remove(); };
@@ -907,7 +914,7 @@ export default function EnvironmentLayers({ map }) {
         min={10}
         max={100}
         step={5}
-        value={Number(visible.dayNightOpacity ?? 45)}
+        value={Number(visible.dayNightOpacity ?? DAY_NIGHT_OPACITY)}
         valueLabelDisplay="auto"
         valueLabelFormat={value => `${value}%`}
         onChange={(event, value) => setVisible(current => ({ ...current, dayNightOpacity: value }))}
