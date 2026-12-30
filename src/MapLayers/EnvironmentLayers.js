@@ -13,7 +13,7 @@ import { CATEGORY_COLORS, isFresh, VATSIM_MAX_AGE_MS, WEATHER_MAX_AGE_MS } from 
 import { formatVisibility, formatWind } from '../Environment/weather.mjs';
 import { coverageHatchSegments, coverageTileSample, coverageZoomLadder, effectiveNativeZoom, isUnsupportedZoomNotice, recolorCloudFractionPixels, tileHasVisibleCoverage } from './weatherTiles.mjs';
 import { layerProductTime, shortUpdated } from './layerTime.mjs';
-import { nightRing } from './dayNight.mjs';
+import { civilNightAlpha, sunElevationDeg, sunPosition } from './dayNight.mjs';
 
 const cloudSymbols = { CLR: '○', SKC: '○', NSC: '○', NCD: '○', FEW: '◔', SCT: '◑', BKN: '◕', OVC: '●', VV: '⊗', OVX: '⊗', UNKNOWN: '?' };
 const WEATHER_TYPE_ORDER = [
@@ -230,6 +230,41 @@ function createCoverageTileLayer(urlTemplate, options = {}) {
     tileSize,
   });
 }
+function createCivilNightLayer(options) {
+  const samples = 96;
+  const NightLayer = L.GridLayer.extend({
+    createTile(coords) {
+      const tilePx = this.getTileSize().x;
+      const canvas = document.createElement('canvas');
+      canvas.width = samples;
+      canvas.height = samples;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      const image = context.createImageData(samples, samples);
+      const pixels = image.data;
+      const sun = sunPosition(this.options.date);
+      const scale = tilePx / samples;
+      for (let row = 0; row < samples; row++) {
+        const y = coords.y * tilePx + (row + 0.5) * scale;
+        for (let col = 0; col < samples; col++) {
+          const x = coords.x * tilePx + (col + 0.5) * scale;
+          const latLng = this._map.unproject(L.point(x, y), coords.z);
+          const alpha = civilNightAlpha(sunElevationDeg(latLng.lat, latLng.lng, sun));
+          pixels[(row * samples + col) * 4 + 3] = Math.round(alpha * 255);
+        }
+      }
+      context.putImageData(image, 0, 0);
+      return canvas;
+    },
+  });
+  return new NightLayer({
+    pane: options.pane,
+    opacity: options.opacity,
+    date: options.date,
+    tileSize: 256,
+    updateWhenIdle: false,
+    keepBuffer: 1,
+  });
+}
 function layerOpacity(value) {
   return Math.max(0, Math.min(1, Number(value || 55) / 100));
 }
@@ -398,12 +433,10 @@ export default function EnvironmentLayers({ map }) {
     const pane = map.getPane('dayNight') || map.createPane('dayNight');
     pane.style.zIndex = '250';
     pane.style.pointerEvents = 'none';
-    const shade = L.polygon(nightRing(new Date()), {
+    const shade = createCivilNightLayer({
       pane: 'dayNight',
-      stroke: false,
-      fillColor: '#000',
-      fillOpacity: Math.max(0, Math.min(1, Number(visible.dayNightOpacity ?? 45) / 100)),
-      interactive: false,
+      opacity: Math.max(0, Math.min(1, Number(visible.dayNightOpacity ?? 45) / 100)),
+      date: new Date(),
     }).addTo(map);
     return () => { shade.remove(); };
   }, [map, visible.dayNight, visible.dayNightOpacity, dayMinute]);

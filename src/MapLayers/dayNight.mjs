@@ -1,5 +1,5 @@
 const DEG = Math.PI / 180;
-const MERCATOR_LIMIT = 85.05112878;
+const CIVIL_TWILIGHT_DEG = -6;
 
 function wrap360(deg) {
   return ((deg % 360) + 360) % 360;
@@ -33,37 +33,25 @@ export function sunPosition(date) {
   };
 }
 
-function hourAngleDeg(lon, sun) {
-  return sun.greenwichDeg + lon - sun.rightAscensionDeg;
+/** Solar elevation in degrees. Positive is above the horizon. */
+export function sunElevationDeg(lat, lon, sun) {
+  const dec = sun.declinationDeg * DEG;
+  const ha = (sun.greenwichDeg + lon - sun.rightAscensionDeg) * DEG;
+  const sine = Math.sin(lat * DEG) * Math.sin(dec) + Math.cos(lat * DEG) * Math.cos(dec) * Math.cos(ha);
+  return Math.asin(Math.max(-1, Math.min(1, sine))) / DEG;
 }
 
 /** True when the sun is below the horizon. The limb is counted as day. */
 export function isNight(lat, lon, date) {
-  const sun = sunPosition(date);
-  const dec = sun.declinationDeg * DEG;
-  const ha = hourAngleDeg(lon, sun) * DEG;
-  const sine = Math.sin(lat * DEG) * Math.sin(dec) + Math.cos(lat * DEG) * Math.cos(dec) * Math.cos(ha);
-  return sine < 0;
+  return sunElevationDeg(lat, lon, sunPosition(date)) < 0;
 }
 
 /**
- * Night-side ring for a Leaflet polygon. Longitudes run past the antimeridian
- * so the fill stays one piece on a Web Mercator map. The ring closes through
- * the pole that is in darkness.
+ * Shade amount for civil night. Daylight is clear, civil twilight fades in,
+ * and the sun at least 6° below the horizon is fully shaded.
  */
-export function nightRing(date, stepDeg = 1) {
-  const sun = sunPosition(date);
-  const dec = sun.declinationDeg * DEG;
-  const tanDec = Math.tan(dec);
-  const points = [];
-  const step = stepDeg > 0 ? stepDeg : 1;
-  for (let lon = -360; lon <= 360 + 1e-9; lon += step) {
-    const ha = hourAngleDeg(lon, sun) * DEG;
-    let lat = Math.atan2(-Math.cos(ha), tanDec || 1e-8) / DEG;
-    if (lat > MERCATOR_LIMIT) lat = MERCATOR_LIMIT;
-    if (lat < -MERCATOR_LIMIT) lat = -MERCATOR_LIMIT;
-    points.push([lat, lon]);
-  }
-  const darkPole = (sun.declinationDeg < 0 ? 1 : -1) * MERCATOR_LIMIT;
-  return [[darkPole, -360], ...points, [darkPole, 360]];
+export function civilNightAlpha(elevationDeg) {
+  if (elevationDeg >= 0) return 0;
+  if (elevationDeg <= CIVIL_TWILIGHT_DEG) return 1;
+  return -elevationDeg / -CIVIL_TWILIGHT_DEG;
 }
