@@ -11,7 +11,7 @@ import { formatController, matchControllers, sectorControllers } from '../Enviro
 import { wrapLon, containsPoint } from '../Environment/geometry.mjs';
 import { CATEGORY_COLORS, isFresh, VATSIM_MAX_AGE_MS, WEATHER_MAX_AGE_MS } from '../Environment/defaults.mjs';
 import { formatVisibility, formatWind } from '../Environment/weather.mjs';
-import { coverageHatchSegments, coverageTileSample, coverageZoomLadder, effectiveNativeZoom, isUnsupportedZoomNotice, recolorCloudFractionPixels, tileHasVisibleCoverage } from './weatherTiles.mjs';
+import { coverageHatchSegments, coverageTileSample, effectiveNativeZoom, isUnsupportedZoomNotice, recolorCloudFractionPixels, tileHasVisibleCoverage } from './weatherTiles.mjs';
 import { layerProductTime, shortUpdated } from './layerTime.mjs';
 import { civilNightAlpha, sunElevationDeg, sunPosition } from './dayNight.mjs';
 
@@ -78,8 +78,8 @@ function popup(lines) {
 function rasterPaneZ(stack) {
   const value = Number(stack);
   if (!Number.isFinite(value)) return 370;
-  // Routes live in Leaflet's overlay pane at 400. Keep cloud under precipitation,
-  // both above VATSIM sectors and below routes, so a click hits the route.
+  // Routes live in Leaflet's overlay pane at 400. Keep cloud under precipitation.
+  // Both stay under the civil-night shade (390) and VATSIM sectors (393).
   if (value >= 400) return Math.min(389, 370 + Math.max(0, value - 410));
   return Math.max(210, Math.min(389, value));
 }
@@ -188,47 +188,51 @@ function createCoverageTileLayer(urlTemplate, options = {}) {
       tile.style.pointerEvents = 'none';
       const context = tile.getContext('2d');
       let settled = false;
-      let loadFailed = false;
       const finish = (error) => {
         if (settled) return;
         settled = true;
         done(error || null, tile);
       };
+      const key = `${coords.z}:${coords.x}:${coords.y}`;
+      options.onTileState?.(key, 'requested');
       const showNoCoverage = () => {
         context.clearRect(0, 0, tileSize, tileSize);
         paintNoCoverageHatch(context, coords, tileSize);
-        finish(loadFailed ? new Error('tile failed') : null);
+        options.onTileState?.(key, 'missing');
+        finish(null);
       };
-      const zooms = coverageZoomLadder(coords.z, minNativeZoom, maxNativeZoom);
-      const paint = (index) => {
-        if (index >= zooms.length) { showNoCoverage(); return; }
-        const sample = coverageTileSample(coords, zooms[index], tileSize);
-        if (!sample) { paint(index + 1); return; }
+      const zoom = Math.max(minNativeZoom, Math.min(maxNativeZoom, coords.z));
+      const sample = coverageTileSample(coords, zoom, tileSize);
+      if (!sample) showNoCoverage();
+      else {
         prepare(tileUrlFromTemplate(urlTemplate, sample.z, sample.x, sample.y)).then(source => {
           if (settled) return;
-          if (!source || source.blocked || !source.covered) { paint(index + 1); return; }
+          if (!source || source.blocked || !source.covered) { showNoCoverage(); return; }
           context.clearRect(0, 0, tileSize, tileSize);
           context.imageSmoothingEnabled = sample.sourceSize !== tileSize;
           const bitmap = source.canvas || source.image;
           context.drawImage(bitmap, sample.sourceX, sample.sourceY, sample.sourceSize, sample.sourceSize, 0, 0, tileSize, tileSize);
+          options.onTileState?.(key, 'available');
           finish(null);
         }).catch(() => {
-          loadFailed = true;
-          if (!settled) paint(index + 1);
+          if (!settled) showNoCoverage();
         });
-      };
-      if (!zooms.length) showNoCoverage();
-      else paint(0);
+      }
       return tile;
     },
   });
-  return new CoverageLayer({
+  const layer = new CoverageLayer({
     pane: options.pane,
     opacity: options.opacity,
     attribution: options.attribution,
     interactive: false,
     tileSize,
   });
+  layer.on('tileunload', event => {
+    const coords = event.coords;
+    options.onTileState?.(`${coords.z}:${coords.x}:${coords.y}`, null);
+  });
+  return layer;
 }
 function createCivilNightLayer(options) {
   const samples = 96;
@@ -366,7 +370,7 @@ export default function EnvironmentLayers({ map }) {
   const tileWave = React.useRef({ started: 0, finished: 0 });
   const tileFrame = React.useRef(0);
   const [tileProgress, setTileProgress] = React.useState({ pending: 0, started: 0, finished: 0 });
-  React.useEffect(() => () => cancelAnimationFrame(tileFrame.current), []);
+  React.useEffect(() => () => { cancelAnimationFrame(tileFrame.current); cancelAnimationFrame(tileStatsFrame.current); }, []);
   const publishTiles = React.useCallback(() => {
     cancelAnimationFrame(tileFrame.current);
     tileFrame.current = requestAnimationFrame(() => {
@@ -387,6 +391,42 @@ export default function EnvironmentLayers({ map }) {
     }
     publishTiles();
   }, [publishTiles]);
+  const tileStateRef = React.useRef(new Map());
+  const tileStatsFrame = React.useRef(0);
+  const [tileDebug, setTileDebug] = React.useState(false);
+  const [tileStats, setTileStats] = React.useState({});
+  const publishTileStats = React.useCallback(() => {
+    cancelAnimationFrame(tileStatsFrame.current);
+    tileStatsFrame.current = requestAnimationFrame(() => {
+      const next = {};
+      for (const [id, tiles] of tileStateRef.current) {
+        let requested = 0;
+        let loaded = 0;
+        let available = 0;
+        for (const state of tiles.values()) {
+          requested += 1;
+          if (state !== 'requested') loaded += 1;
+          if (state === 'available') available += 1;
+        }
+        next[id] = { requested, loaded, available };
+      }
+      setTileStats(next);
+    });
+  }, []);
+  const noteTileState = React.useCallback((id, key, state) => {
+    let tiles = tileStateRef.current.get(id);
+    if (!tiles) {
+      tiles = new Map();
+      tileStateRef.current.set(id, tiles);
+    }
+    if (state) tiles.set(key, state);
+    else tiles.delete(key);
+    publishTileStats();
+  }, [publishTileStats]);
+  const clearTileState = React.useCallback((id) => {
+    tileStateRef.current.delete(id);
+    publishTileStats();
+  }, [publishTileStats]);
   const releaseTiles = React.useCallback((id) => {
     let changed = false;
     for (const key of tileInflight.current) {
@@ -431,7 +471,7 @@ export default function EnvironmentLayers({ map }) {
   React.useEffect(() => {
     if (!map || !visible.dayNight) return undefined;
     const pane = map.getPane('dayNight') || map.createPane('dayNight');
-    pane.style.zIndex = '250';
+    pane.style.zIndex = '390';
     pane.style.pointerEvents = 'none';
     const shade = createCivilNightLayer({
       pane: 'dayNight',
@@ -513,7 +553,7 @@ export default function EnvironmentLayers({ map }) {
     return () => controller.abort();
   }, [visible.weatherMap, enabledSignature, layerReload, types]);
   React.useEffect(() => {
-    for (const [name, z] of [['environmentSectors', 350], ['environmentWeather', 395]]) {
+    for (const [name, z] of [['environmentSectors', 393], ['environmentWeather', 395]]) {
       const pane = map.getPane(name) || map.createPane(name);
       pane.style.zIndex = String(z);
     }
@@ -525,22 +565,20 @@ export default function EnvironmentLayers({ map }) {
     const hatchFill = () => {
       const svg = sectorRenderer._container;
       if (!svg) return '#777';
-      if (!svg.querySelector('#fse-booked-atc-hatch-v3')) {
+      if (!svg.querySelector('#fse-booked-atc-hatch-v4')) {
         const ns = 'http://www.w3.org/2000/svg';
         const defs = svg.querySelector('defs') || svg.insertBefore(document.createElementNS(ns, 'defs'), svg.firstChild);
         const pattern = document.createElementNS(ns, 'pattern');
-        pattern.id = 'fse-booked-atc-hatch-v3';
+        pattern.id = 'fse-booked-atc-hatch-v4';
         pattern.setAttribute('patternUnits', 'userSpaceOnUse');
-        pattern.setAttribute('width', '8');
-        pattern.setAttribute('height', '8');
-        const rect = document.createElementNS(ns, 'rect');
-        rect.setAttribute('width', '8'); rect.setAttribute('height', '8'); rect.setAttribute('fill', '#5c5c5c'); rect.setAttribute('fill-opacity', '0.03');
+        pattern.setAttribute('width', '22');
+        pattern.setAttribute('height', '22');
         const path = document.createElementNS(ns, 'path');
-        path.setAttribute('d', 'M-2,8 l10,-10 M0,10 l10,-10');
-        path.setAttribute('stroke', '#3a3a3a'); path.setAttribute('stroke-width', '1.6'); path.setAttribute('stroke-opacity', '0.55');
-        pattern.appendChild(rect); pattern.appendChild(path); defs.appendChild(pattern);
+        path.setAttribute('d', 'M0,22 l22,-22');
+        path.setAttribute('stroke', '#b7c0cc'); path.setAttribute('stroke-width', '1'); path.setAttribute('stroke-opacity', '0.55');
+        pattern.appendChild(path); defs.appendChild(pattern);
       }
-      return 'url(#fse-booked-atc-hatch-v3)';
+      return 'url(#fse-booked-atc-hatch-v4)';
     };
     const hideCoverageTip = () => {
       clearTimeout(hoverTimer); hoverTimer = null; pendingKey = ''; openKey = '';
@@ -583,8 +621,9 @@ export default function EnvironmentLayers({ map }) {
         if (!sector.geometry) continue;
         const feature = { type: 'Feature', properties: {}, geometry: displayGeometry(sector.geometry, center) };
         const bookedOnly = sectorControllers(sector).length > 0 && sectorControllers(sector).every(controller => controller.online === false);
-        const color = !fresh || bookedOnly ? '#4a4a4a' : (sector.facility === 'APP' ? '#5c1496' : '#0a47b0');
-        L.geoJSON(feature, { pane: 'environmentSectors', renderer: sectorRenderer, interactive: false, style: { color, fillColor: bookedOnly ? hatchFill() : color, weight: bookedOnly ? 1.8 : 3, opacity: coverageOpacity, fillOpacity: (bookedOnly ? 1 : 0.18) * coverageOpacity, dashArray: bookedOnly ? '4 6' : undefined } })
+        const liveColor = sector.facility === 'APP' ? '#5c1496' : '#0a47b0';
+        const color = bookedOnly ? (sector.facility === 'APP' ? '#c4b6d0' : '#b3c0d4') : (!fresh ? '#4a4a4a' : liveColor);
+        L.geoJSON(feature, { pane: 'environmentSectors', renderer: sectorRenderer, interactive: false, style: { color, fillColor: bookedOnly ? hatchFill() : color, weight: bookedOnly ? 1.25 : 3, opacity: coverageOpacity, fillOpacity: (bookedOnly ? 1 : 0.18) * coverageOpacity, dashArray: bookedOnly ? '6 8' : undefined } })
           .addTo(sectorLayer);
       }
       if (visible.vatsim) for (const [id, controllers] of Object.entries(matched.airportControllers)) {
@@ -592,8 +631,8 @@ export default function EnvironmentLayers({ map }) {
         if (!airport) continue;
         const lon = center + wrapLon(airport.lon - center);
         const bookedOnly = controllers.length > 0 && controllers.every(controller => controller.online === false);
-        const color = !fresh || bookedOnly ? '#4a4a4a' : '#03566f';
-        L.circleMarker([airport.lat, lon], { renderer, radius: 12, weight: bookedOnly ? 1.8 : 3, color, opacity: coverageOpacity, fill: false, dashArray: bookedOnly ? '3 4' : undefined })
+        const color = bookedOnly ? '#b7c8ce' : (!fresh ? '#4a4a4a' : '#03566f');
+        L.circleMarker([airport.lat, lon], { renderer, radius: 12, weight: bookedOnly ? 1.25 : 3, color, opacity: coverageOpacity, fill: false, dashArray: bookedOnly ? '5 7' : undefined })
           .bindTooltip(popup([id, ...controllers.map(c => formatController(c, now))]))
           .bindPopup(popup([`${id} · ${airport.name || 'Airport ATC'}`, bookedOnly ? 'Booked future coverage, not online now' : null, ...controllers.map(c => formatController(c, now)), snapshot.vatsim?.sourceUpdatedAt, fresh ? 'Online at snapshot time' : 'Stale snapshot']))
           .addTo(sectorLayer);
@@ -652,6 +691,8 @@ export default function EnvironmentLayers({ map }) {
       tileInflight.current.clear();
       tileWave.current = { started: 0, finished: 0 };
       publishTiles();
+      tileStateRef.current.clear();
+      publishTileStats();
     };
     if (!visible.weatherMap || !selections) { removeAll(); return undefined; }
     const active = new Set();
@@ -667,6 +708,7 @@ export default function EnvironmentLayers({ map }) {
       existing?.unbind?.();
       existing?.overlay.remove();
       releaseTiles(type.id);
+      clearTileState(type.id);
       const paneName = `environmentWeatherRaster-${type.id}`;
       const pane = map.getPane(paneName) || map.createPane(paneName);
       pane.style.zIndex = String(rasterPaneZ(type.stack));
@@ -684,6 +726,7 @@ export default function EnvironmentLayers({ map }) {
           maxNativeZoom: effectiveNativeZoom(manifest.tile.maxNativeZoom, manifest.data_kind),
           colorTreatment: manifest.tile.colorTreatment || (manifest.layer === 'cloud_cover_daily' ? 'cloud-fraction-alpha' : undefined),
           attribution: manifest.attribution,
+          onTileState: (key, state) => noteTileState(type.id, key, state),
         })
         : createEquirectangularRasterLayer(imageUrl, {
           pane: paneName,
@@ -708,10 +751,10 @@ export default function EnvironmentLayers({ map }) {
       weatherRasterRef.current.set(type.id, { overlay, signature, unbind });
     }
     for (const [id, entry] of weatherRasterRef.current) {
-      if (!active.has(id)) { entry.unbind?.(); entry.overlay.remove(); releaseTiles(id); weatherRasterRef.current.delete(id); }
+      if (!active.has(id)) { entry.unbind?.(); entry.overlay.remove(); releaseTiles(id); clearTileState(id); weatherRasterRef.current.delete(id); }
     }
     return undefined;
-  }, [map, visible.weatherMap, viewSignature, selections, types, layerViews, noteTile, releaseTiles, publishTiles]);
+  }, [map, visible.weatherMap, viewSignature, selections, types, layerViews, noteTile, releaseTiles, publishTiles, noteTileState, clearTileState, publishTileStats]);
   React.useEffect(() => {
     if (!selections) return;
     for (const type of types) weatherRasterRef.current.get(type.id)?.overlay.setOpacity(layerOpacity(selections[type.id]?.opacity));
@@ -799,6 +842,15 @@ export default function EnvironmentLayers({ map }) {
         <FormControlLabel label="Weather map layers" control={<Checkbox checked={visible.weatherMap} onChange={e => setVisible(v => ({ ...v, weatherMap: e.target.checked }))} />} />
         {weatherNotices.length > 0 && <IconButton size="small" color={weatherNoticeSeverity} aria-label="Weather layer notices" onClick={event => setLayerNoticeEl(event.currentTarget)}><ErrorOutlineIcon fontSize="small" /></IconButton>}
       </Box>
+      {visible.weatherMap && <FormControlLabel label="Tile debug" control={<Checkbox size="small" checked={tileDebug} onChange={event => setTileDebug(event.target.checked)} />} />}
+      {visible.weatherMap && tileDebug && <Box sx={{ pl: 1, pb: 0.5 }}>
+        {types.map(type => {
+          const selection = selections?.[type.id];
+          if (!selection?.enabled) return null;
+          const stats = tileStats[type.id] || { requested: 0, loaded: 0, available: 0 };
+          return <Typography key={type.id} variant="caption" display="block">{type.label}: {stats.requested} requested · {stats.loaded} loaded · {stats.available} available</Typography>;
+        })}
+      </Box>}
       <Popover open={Boolean(layerNoticeEl)} anchorEl={layerNoticeEl} onClose={() => setLayerNoticeEl(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
         <Box sx={{ p: 1.5, maxWidth: 260 }}>
           {weatherNotices.map((notice, index) => <Typography key={index} variant="body2" color={notice.severity === 'error' ? 'error' : 'warning'} sx={{ mb: index < weatherNotices.length - 1 ? 1 : 0 }}>{notice.text}</Typography>)}

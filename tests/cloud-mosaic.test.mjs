@@ -92,6 +92,20 @@ test('cloud mosaic uses recent infrared inside the product edge and MODIS beyond
   const midPixels = composeCloudTile({ width, height, z: 6, x: 0, y: mid, infrared: clearInfrared, modis });
   assert.deepEqual(Array.from(midPixels.subarray(4, 8)), [255, 255, 255, 96]);
 
+  const aligned = new Uint8Array(2 * 4);
+  aligned.set([0, 0, 0, 255, 255, 255, 255, 255]);
+  const placed = composeCloudTile({
+    width: 2,
+    height: 1,
+    z: 6,
+    x: 0,
+    y: mid,
+    infrared: { aligned: true, data: aligned, width: 2, height: 1 },
+    modis,
+  });
+  assert.deepEqual(Array.from(placed.subarray(0, 4)), [255, 255, 255, 96]);
+  assert.deepEqual(Array.from(placed.subarray(4, 8)), [36, 38, 42, 255]);
+
   const gap = composeCloudTile({
     width,
     height,
@@ -110,6 +124,10 @@ test('GMGSI map request uses latitude-longitude order and the latest hour', () =
   const url = gmgsiMapUrl({ south: 40, west: -10, north: 55, east: 15 }, '2026-11-26T19:00:00.000Z');
   assert.match(url, /CRS=EPSG:4326/);
   assert.match(url, /BBOX=40\.000000,-10\.000000,55\.000000,15\.000000/);
+  const mercator = gmgsiMapUrl({ west: 0, south: 100, east: 400, north: 500, width: 1024, height: 256 }, '2026-11-26T19:00:00.000Z', 'EPSG:3857');
+  assert.match(mercator, /CRS=EPSG:3857/);
+  assert.match(mercator, /WIDTH=1024/);
+  assert.match(mercator, /BBOX=0\.00,100\.00,400\.00,500\.00/);
   assert.match(url, /TIME=2026-11-26T19%3A00%3A00\.000Z/);
   assert.match(url, /LAYERS=global_longwave_imagery_mosaic/);
 });

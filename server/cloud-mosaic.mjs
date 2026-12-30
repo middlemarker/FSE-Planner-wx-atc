@@ -11,6 +11,8 @@ export const GMGSI_LATITUDE_LIMIT = 72.74;
 
 const gmgsiTimeCache = { time: null, checkedAt: 0 };
 const tileCache = new Map();
+const stripJobs = new Map();
+const STRIP_TILES = 4;
 
 export function latitudeFromMercator(y) {
   return Math.atan(Math.sinh(y / EARTH_RADIUS)) * 180 / Math.PI;
@@ -55,10 +57,25 @@ export function gmgsiRequestBounds(z, x, y, limit = GMGSI_LATITUDE_LIMIT) {
   return { west: tile.west, south, east: tile.east, north };
 }
 
-export function gmgsiMapUrl(bounds, time) {
-  const bbox = [bounds.south, bounds.west, bounds.north, bounds.east].map(value => value.toFixed(6)).join(',');
+export function tileMercatorBounds(z, x, y) {
+  const world = 2 ** z;
+  const wrapped = ((x % world) + world) % world;
+  const span = (2 * MERCATOR_LIMIT) / world;
+  const west = -MERCATOR_LIMIT + wrapped * span;
+  const north = MERCATOR_LIMIT - y * span;
+  return { west, south: north - span, east: west + span, north };
+}
+
+export function gmgsiMapUrl(bounds, time, crs = 'EPSG:4326') {
+  const mercator = crs === 'EPSG:3857';
+  const axis = mercator
+    ? [bounds.west, bounds.south, bounds.east, bounds.north]
+    : [bounds.south, bounds.west, bounds.north, bounds.east];
+  const bbox = axis.map(value => value.toFixed(mercator ? 2 : 6)).join(',');
   const timeQuery = time ? `&TIME=${encodeURIComponent(time)}` : '';
-  return `${WMS}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=global_longwave_imagery_mosaic&STYLES=reflectance&FORMAT=image/png&TRANSPARENT=true&WIDTH=256&HEIGHT=256&CRS=EPSG:4326&BBOX=${bbox}${timeQuery}`;
+  const width = bounds.width || 256;
+  const height = bounds.height || 256;
+  return `${WMS}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=global_longwave_imagery_mosaic&STYLES=reflectance&FORMAT=image/png&TRANSPARENT=true&WIDTH=${width}&HEIGHT=${height}&CRS=${crs}&BBOX=${bbox}${timeQuery}`;
 }
 
 export function gmgsiTimeFromCapabilities(xml) {
@@ -124,7 +141,13 @@ export function composeCloudTile({ width, height, z, x, y, infrared, modis }) {
       const offset = (row * width + column) * 4;
       const longitude = bounds.west + ((column + 0.5) / width) * (bounds.east - bounds.west);
       const insideMosaic = Math.abs(latitude) <= GMGSI_LATITUDE_LIMIT;
-      const sample = insideMosaic && infrared ? sampleBrightness(infrared, longitude, latitude) : null;
+      const aligned = infrared?.aligned ? infrared.data : null;
+      if (insideMosaic && aligned && aligned.length >= offset + 4 && aligned[offset + 3] > 8) {
+        const brightness = Math.round(aligned[offset] * 0.299 + aligned[offset + 1] * 0.587 + aligned[offset + 2] * 0.114);
+        paintCloudAmount(output, offset, brightness / 255, aligned[offset + 3]);
+        continue;
+      }
+      const sample = insideMosaic && infrared && !infrared.aligned ? sampleBrightness(infrared, longitude, latitude) : null;
       if (sample && sample.alpha > 8) {
         paintCloudAmount(output, offset, sample.brightness / 255, sample.alpha);
         continue;
@@ -133,6 +156,47 @@ export function composeCloudTile({ width, height, z, x, y, infrared, modis }) {
     }
   }
   return output;
+}
+
+function sliceStripTile(image, index, count) {
+  if (image.height !== 256 || image.width !== count * 256) return null;
+  const data = new Uint8Array(256 * 256 * 4);
+  for (let row = 0; row < 256; row += 1) {
+    const from = (row * image.width + index * 256) * 4;
+    data.set(image.data.subarray(from, from + 256 * 4), row * 256 * 4);
+  }
+  return data;
+}
+
+function infraredStrip(z, x, y, time, fetchImpl) {
+  const world = 2 ** z;
+  const count = Math.min(STRIP_TILES, world);
+  const wrapped = ((x % world) + world) % world;
+  const start = Math.floor(wrapped / count) * count;
+  const key = `${z}/${start}/${y}/${time || ''}`;
+  if (!stripJobs.has(key)) {
+    const job = (async () => {
+      const west = tileMercatorBounds(z, start, y);
+      const east = tileMercatorBounds(z, start + count - 1, y);
+      const image = await fetchPng(fetchImpl, gmgsiMapUrl({
+        west: west.west,
+        south: west.south,
+        east: east.east,
+        north: west.north,
+        width: count * 256,
+        height: 256,
+      }, time, 'EPSG:3857'));
+      if (!image) return null;
+      const tiles = new Map();
+      for (let index = 0; index < count; index += 1) {
+        const data = sliceStripTile(image, index, count);
+        if (data) tiles.set((start + index) % world, data);
+      }
+      return tiles.size ? tiles : null;
+    })().finally(() => stripJobs.delete(key));
+    stripJobs.set(key, job);
+  }
+  return stripJobs.get(key).then(tiles => tiles?.get(wrapped) || null);
 }
 
 async function fetchPng(fetchImpl, url) {
@@ -153,11 +217,15 @@ export async function renderCloudMosaicTile(source, fetchImpl = fetch) {
   const cached = tileCache.get(cacheKey);
   if (cacheable && cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.body;
   const needs = cloudTileNeeds(z, y);
-  const requestBounds = needs === 'modis' ? null : gmgsiRequestBounds(z, x, y);
   let infrared = null;
-  if (requestBounds) {
-    const image = await fetchPng(fetchImpl, gmgsiMapUrl(requestBounds, gmgsiTime));
-    if (image) infrared = { ...image, ...requestBounds };
+  if (needs !== 'modis') {
+    const strip = await infraredStrip(z, x, y, gmgsiTime, fetchImpl);
+    if (strip) infrared = { data: strip, aligned: true, width: 256, height: 256 };
+    else {
+      const requestBounds = gmgsiRequestBounds(z, x, y);
+      const image = requestBounds ? await fetchPng(fetchImpl, gmgsiMapUrl(tileMercatorBounds(z, x, y), gmgsiTime, 'EPSG:3857')) : null;
+      if (image?.width === 256 && image.height === 256) infrared = { data: image.data, aligned: true, width: 256, height: 256 };
+    }
   }
   let modis = null;
   const infraredIncomplete = !infrared || imageHasGap(infrared.data);
