@@ -33,12 +33,25 @@ test('equinox noon is day on the prime meridian and night on the date line', () 
   assert.equal(isNight(0, 150, date), true);
 });
 
-test('civil twilight fades and civil night is fully shaded', () => {
+test('the shade is full once the sun has set and clear while it is up', () => {
   assert.equal(civilNightAlpha(4), 0);
   assert.equal(civilNightAlpha(0), 0);
-  assert.equal(civilNightAlpha(-3), 0.5);
+  assert.ok(civilNightAlpha(-0.4) > 0.4 && civilNightAlpha(-0.4) < 0.6);
+  assert.equal(civilNightAlpha(-0.833), 1);
+  assert.equal(civilNightAlpha(-3), 1);
   assert.equal(civilNightAlpha(-6), 1);
   assert.equal(civilNightAlpha(-40), 1);
+});
+
+test('late December puts Tromsø on the night side and Oslo in daylight', () => {
+  const date = new Date('2026-12-30T10:00:00Z');
+  const sun = sunPosition(date);
+  const tromso = sunElevationDeg(69.65, 18.96, sun);
+  const oslo = sunElevationDeg(59.91, 10.75, sun);
+  assert.ok(tromso < -2, tromso);
+  assert.equal(civilNightAlpha(tromso), 1);
+  assert.ok(oslo > 0, oslo);
+  assert.equal(civilNightAlpha(oslo), 0);
 });
 
 test('June noon fully shades civil night and leaves polar day clear', () => {

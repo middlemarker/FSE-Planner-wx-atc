@@ -1,5 +1,6 @@
 const DEG = Math.PI / 180;
-const CIVIL_TWILIGHT_DEG = -6;
+// Geometric center at apparent sunset: solar radius plus standard refraction.
+const APPARENT_SUNSET_DEG = -0.833;
 
 function wrap360(deg) {
   return ((deg % 360) + 360) % 360;
@@ -47,11 +48,11 @@ export function isNight(lat, lon, date) {
 }
 
 /**
- * Shade amount for civil night. Daylight is clear, civil twilight fades in,
- * and the sun at least 6° below the horizon is fully shaded.
+ * Shade amount for night. Daylight stays clear. The shade rises while the
+ * sun's disc crosses the horizon and is full once the sun has set.
  */
 export function civilNightAlpha(elevationDeg) {
   if (elevationDeg >= 0) return 0;
-  if (elevationDeg <= CIVIL_TWILIGHT_DEG) return 1;
-  return -elevationDeg / -CIVIL_TWILIGHT_DEG;
+  if (elevationDeg <= APPARENT_SUNSET_DEG) return 1;
+  return elevationDeg / APPARENT_SUNSET_DEG;
 }
