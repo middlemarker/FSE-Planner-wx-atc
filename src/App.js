@@ -31,7 +31,8 @@ import Tour from './Tour.js';
 import Storage from './Storage.js';
 import Filters from './Filters';
 import log from './util/logger.js';
-import { wrap, formatGPSCoord, toLatLngs } from './util/utility.js';
+import { wrap, formatGPSCoord, toLatLngs, simName } from './util/utility.js';
+import { choicesFromStorage } from './Routing/layerAreas.mjs';
 
 import icaodataSrc from "./data/icaodata.json";
 const icaodataSrcArr = Object.values(icaodataSrc);
@@ -252,6 +253,7 @@ function App() {
     return obj;
   });
 
+  const [layerChoices, setLayerChoices] = React.useState(() => choicesFromStorage(storage, simName(settings.display.sim)));
   const [filtersBar, setFiltersBar] = React.useState(false)
   const [filters, setFilters] = React.useState(settings.filters);
   const [table, setTable] = React.useState(false);
@@ -810,6 +812,8 @@ function App() {
           mapRef={mapRef}
           close={() => setRouteFinder(false)}
           actions={actions}
+          route={route}
+          layerChoices={layerChoices}
         />
         <FSEMap
           options={options}
@@ -821,6 +825,7 @@ function App() {
           mapRef={mapRef}
           actions={actions}
           hidden={table}
+          onLayerChoices={setLayerChoices}
         />
         <Table
           options={options}

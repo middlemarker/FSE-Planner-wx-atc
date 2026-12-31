@@ -39,6 +39,7 @@ import AirportsLayer from "./Airports.js";
 import GPSLayer from "./GPS.js";
 import CustomLayerPopup from "./CustomLayers/CustomLayerPopup.js";
 import { simName, hideAirport } from "../util/utility.js";
+import { layerChoicesFromRecords } from "../Routing/layerAreas.mjs";
 import Storage from "../Storage.js";
 import uid from "../util/uid.js";
 import EnvironmentLayers from './EnvironmentLayers.js';
@@ -303,7 +304,8 @@ function LayerControl(props) {
   const [sharePublic, setSharePublic] = React.useState(null);
   const [copied, setCopied] = React.useState(false);
   const [confirm, setConfirm] = React.useState({});
-  const { setBasemap } = props;
+  const { setBasemap, onLayerChoices } = props;
+  const simId = s.display.sim;
   const layersRef = React.useRef([
     {
       label: "FSE airports",
@@ -355,13 +357,28 @@ function LayerControl(props) {
     setBasemap(basemap);
   }, [setBasemap, basemap]);
 
+  const publishLayerChoices = React.useCallback(() => {
+    if (!loadedRef.current || !onLayerChoices) return;
+    onLayerChoices(layerChoicesFromRecords(
+      layersRef.current
+        .filter(layer => layer.layerInfo)
+        .map(layer => ({ id: layer.id, info: layer.layerInfo })),
+      simName(simId)
+    ));
+  }, [onLayerChoices, simId]);
+  const publishLayerChoicesRef = React.useRef(publishLayerChoices);
+  publishLayerChoicesRef.current = publishLayerChoices;
+
   const updateLocalStorage = React.useCallback(() => {
+    // Key `layers` holds saved custom layers. Replacing it before the load effect copies them deletes them.
+    if (!loadedRef.current) return;
     const ls = layersRef.current.map(l => l.layerInfo ?
       {visible: l.visible, info: l.layerInfo, id: l.id, sharePublic: l.sharePublic} :
       {visible: l.visible}
     );
     storage.set('layers', ls);
     storage.set('layersOrder', orderRef.current);
+    publishLayerChoicesRef.current();
   }, []);
 
   const showLayer = React.useCallback(id => {
@@ -567,8 +584,9 @@ function LayerControl(props) {
         }
         toUpdateRef.current.push(id);
       }
-    })
-  }, [props.options, props.actions]);
+    });
+    if (changed) publishLayerChoices();
+  }, [props.options, props.actions, publishLayerChoices]);
 
   // Update airports
   React.useEffect(() => {
@@ -649,6 +667,8 @@ function LayerControl(props) {
           layersRef.current[i].visible = false;
         }
       });
+      // Custom layers from storage are now in layersRef. show() may write `layers` after this.
+      loadedRef.current = true;
       // Is layer query param set ?
       const urlParams = new URLSearchParams(window.location.search);
       const id = urlParams.get('layer');
@@ -702,6 +722,7 @@ function LayerControl(props) {
                     layersRef.current[i].sharePublic = true;
                   }
                   show(i, true);
+                  publishLayerChoicesRef.current();
                   foundIds.push(i);
                   loadLayer(remain);
                 }
@@ -724,9 +745,9 @@ function LayerControl(props) {
         let img = new Image();
         img.src = src;
       });
-      loadedRef.current = true;
+      publishLayerChoices();
     }
-  }, [show, centerMapOnLayer]);
+  }, [show, centerMapOnLayer, publishLayerChoices]);
 
   // When remove layer icon is clicked
   const removeLayer = React.useCallback((i) => {
@@ -809,6 +830,7 @@ function LayerControl(props) {
           const id = layersRef.current.length - 1;
           orderRef.current.push(id);
           show(id, true);
+          publishLayerChoicesRef.current();
         }
       });
       actions.push({
@@ -880,6 +902,7 @@ function LayerControl(props) {
                     }
                     layersRef.current[i].sharePublic = arr.sharePublic === "x";
                     show(i, true);
+                    publishLayerChoicesRef.current();
                   }
                 });
               }
@@ -1007,6 +1030,7 @@ function LayerControl(props) {
       const ll = layerFactory({type: linfo.type, data: linfo.data, display: linfo.display, filters: linfo.filters}, layersRef.current[id].id);
       handleEditLayer(ll, id);
       resetLayer(id);
+      publishLayerChoicesRef.current();
     };
     props.actions.current.removeFromCustomLayer = (id, icao) => {
       layersRef.current[id].layerInfo.data.icaos = layersRef.current[id].layerInfo.data.icaos.filter(elm => elm !== icao);
@@ -1014,6 +1038,7 @@ function LayerControl(props) {
       const ll = layerFactory({type: linfo.type, data: linfo.data, display: linfo.display, filters: linfo.filters}, layersRef.current[id].id);
       handleEditLayer(ll, id);
       resetLayer(id);
+      publishLayerChoicesRef.current();
     };
   }, props.actions);
 
@@ -1067,6 +1092,7 @@ function LayerControl(props) {
             layerEditId.current = null;
           }
           resetLayer(id);
+          publishLayerChoicesRef.current();
           setHover(false);
         }}
         handleCancel={() => {

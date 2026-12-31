@@ -1,5 +1,6 @@
 import { createEvaluator, retainCandidates } from '../Environment/evaluate.mjs';
 import { activePolicy } from '../Environment/defaults.mjs';
+import { preferenceFactor, preferencesActive } from './preferences.mjs';
 
 export function runSearch(data, { geo, onProgress = () => {} } = {}) {
   const { getDistance, convertDistance, getRhumbLineBearing } = geo;
@@ -254,6 +255,21 @@ function returnsImmediately(icaos) {
   return false;
 }
 
+// Top resultLimit indexes by preference-weighted pay, pay per distance, and pay per leg.
+// Null when preferences are off.
+function preferredIndexes(routes, src, options) {
+  if (!preferencesActive(options.preferences) || !options.resultLimit) return null;
+  const adjusted = route => route.pay * preferenceFactor(route, src, options.preferences);
+  const leading = metric => [...routes.keys()]
+    .sort((a, b) => metric(routes[b]) - metric(routes[a]) || routes[b].pay - routes[a].pay)
+    .slice(0, options.resultLimit);
+  return [...new Set([
+    ...leading(adjusted),
+    ...leading(route => adjusted(route) / route.distance),
+    ...leading(route => adjusted(route) / route.icaos.length),
+  ])];
+}
+
 function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea, badLegsCount, closeIcaosCache, progressStep = null) {
   // Stop when reached max iterations
   if (hop === 0) {
@@ -427,16 +443,27 @@ function route(icao, dest, hdg, src, options, hop, legHistory, includeLocalArea,
   let res = [];
 
   if (evaluator && options.resultLimit) {
-    return retainCandidates(routes, options.resultLimit, evaluator.evaluate);
+    const kept = retainCandidates(routes, options.resultLimit, evaluator.evaluate);
+    const preferred = preferredIndexes(routes, src, options);
+    if (preferred) {
+      for (const index of preferred) {
+        if (!kept.includes(routes[index])) kept.push(routes[index]);
+      }
+    }
+    return kept;
   }
   if (options.resultLimit && routes.length > options.resultLimit) {
     const indexPay = [...Array(routes.length).keys()];
     indexPay.sort((a, b) => routes[b].pay - routes[a].pay);
     const indexPayNM = [...Array(routes.length).keys()];
-    indexPayNM.sort((a, b) => (routes[b].pay/routes[b].distance) - (routes[a].pay/routes[a].distance));
+    indexPayNM.sort((a, b) => (routes[b].pay/routes[b].distance) - (routes[a].pay/routes[a].distance) || routes[b].pay - routes[a].pay);
     const indexPayLeg = [...Array(routes.length).keys()];
     indexPayLeg.sort((a, b) => (routes[b].pay/routes[b].icaos.length) - (routes[a].pay/routes[a].icaos.length));
     const indexes = new Set([...indexPay.slice(0, options.resultLimit), ...indexPayNM.slice(0, options.resultLimit), ...indexPayLeg.slice(0, options.resultLimit)]);
+    const preferred = preferredIndexes(routes, src, options);
+    if (preferred) {
+      for (const index of preferred) indexes.add(index);
+    }
     for (i of indexes) {
       res.push(routes[i]);
     }

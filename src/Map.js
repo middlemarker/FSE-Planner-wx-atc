@@ -383,6 +383,7 @@ const FSEMap = React.memo(function FSEMap(props) {
           actions={props.actions}
           route={props.route}
           icaos={props.icaos}
+          onLayerChoices={props.onLayerChoices}
         />
       }
       {measureDistance !== false &&

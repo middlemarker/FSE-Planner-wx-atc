@@ -29,7 +29,10 @@ import RoutingWorker from './routing.worker.js';
 import Result from './Result.js';
 import Results from './Results.js';
 import IcaoSearch from './IcaoSearch.js';
-import { hideAirport, Plane } from "../util/utility.js";
+import RoutePreferences from './RoutePreferences.js';
+import { normalizePreferences, preferencesActive, fleetAllows, planeKind, describePreference, srcFromAirports } from './preferences.mjs';
+import { memberLayerIds, resolveLayerContext } from './layerAreas.mjs';
+import { hideAirport, cleanLegsWithFlight, Plane } from "../util/utility.js";
 import log from "../util/logger.js";
 import Storage from "../Storage.js";
 
@@ -71,6 +74,8 @@ const Routing = React.memo((props) => {
   const workersRef = React.useRef([]);
   const searchEvaluator = React.useRef(null);
   const detailCache = React.useRef(new Map());
+  const searchPreferencesRef = React.useRef(null);
+  const layerContextRef = React.useRef(null);
   React.useEffect(() => { storage.set('environmentPolicyV1', normalizePolicy(environmentPolicy)); }, [environmentPolicy]);
   React.useEffect(() => () => { searchSequence.current++; workersRef.current.forEach(w => w.terminate()); }, []);
   const [results, setResults] = React.useState(null);
@@ -114,12 +119,18 @@ const Routing = React.memo((props) => {
   const [aircraftSpecsModel, setAircraftSpecsModel] = React.useState(() => savedAircraft ? savedSelections.aircraftSpecsModel : null);
   const [editSpecs, setEditSpecs] = React.useState(false);
   const [planes, setPlanes] = React.useState({});
+  const [preferences, setPreferences] = React.useState(() => normalizePreferences(storage.get('routePreferencesV1', {})));
   const [savedResults, setSavedResults] = React.useState([]);
   const [savedResultsUids, setSavedResultsUids] = React.useState(new Set());
 
   React.useEffect(() => {
     storage.set('routeFinderSelections', { fromIcao, toIcao, aircraftSpecsModel });
   }, [fromIcao, toIcao, aircraftSpecsModel]);
+
+  React.useEffect(() => {
+    const { home, ...stored } = normalizePreferences(preferences);
+    storage.set('routePreferencesV1', stored);
+  }, [preferences]);
 
   const icaodataArr = React.useMemo(() => Object.values(props.options.icaodata), [props.options.icaodata]);
 
@@ -183,6 +194,49 @@ const Routing = React.memo((props) => {
     setAvailableModels([...set].sort());
     setAircraftModels((oldAircraftModels) => oldAircraftModels.filter(elm => set.has(elm)));
   }, [props.options.planes]);
+
+  const visiblePlanes = React.useMemo(() => {
+    const next = {};
+    for (const icao of Object.keys(planes)) {
+      const list = planes[icao].filter(plane => fleetAllows(plane, preferences.fleet));
+      if (list.length) next[icao] = list;
+    }
+    return next;
+  }, [planes, preferences.fleet]);
+
+  const visibleModels = React.useMemo(() => {
+    const models = new Set();
+    for (const list of Object.values(visiblePlanes)) {
+      for (const plane of list) models.add(plane.model);
+    }
+    return [...models].sort();
+  }, [visiblePlanes]);
+
+  const [ownedCount, rentalCount] = React.useMemo(() => {
+    let owned = 0;
+    let rental = 0;
+    for (const list of Object.values(planes)) {
+      for (const plane of list) {
+        const kind = planeKind(plane);
+        if (kind === 'owned') owned += 1;
+        else if (kind === 'rental') rental += 1;
+      }
+    }
+    return [owned, rental];
+  }, [planes]);
+
+  const tagAirport = React.useCallback(
+    (icao, airport) => memberLayerIds(icao, airport, layerContextRef.current),
+    []
+  );
+
+  React.useEffect(() => {
+    setAircraftModels(current => {
+      const allowed = new Set(visibleModels);
+      const next = current.filter(model => allowed.has(model));
+      return next.length === current.length ? current : next;
+    });
+  }, [visibleModels]);
 
   const prepResults = (allResults, planesSpecs) => {
     const approachSpeedRatio = 0.4;
@@ -261,11 +315,12 @@ const Routing = React.memo((props) => {
       let rentalType = 'dry';
       let rentalCost = 0;
       let bonus = 0;
+      let home = null;
       if (type === 'rent') {
         let lowestCost = null;
         const startIcao = allResults[i].icaos[0];
         const endIcao = allResults[i].icaos[allResults[i].icaos.length-1];
-        for (const p of planes[allResults[i].icaos[0]]) {
+        for (const p of visiblePlanes[startIcao] || []) {
           if (p.model !== plane.model) { continue; }
           let cost = null;
           let t = null;
@@ -294,19 +349,23 @@ const Routing = React.memo((props) => {
               * p.bonus / 100);
             cost += b;
           }
-          if (!lowestCost || cost < lowestCost) {
+          if (lowestCost === null || cost < lowestCost || (cost === 0 && lowestCost === 0)) {
             planeReg = p.reg;
             planeId = p.id;
             lowestCost = cost;
             rentalCost = p[t] * time;
             rentalType = t;
             bonus = -b;
+            const airport = props.options.icaodata[p.home];
+            home = airport ? [airport.lon, airport.lat] : null;
           }
         }
       }
       else {
         rentalType = rentType;
         rentalCost = rentFee * time;
+        const airport = planeHome ? props.options.icaodata[planeHome] : null;
+        home = airport ? [airport.lon, airport.lat] : null;
         if (customPlaneBonus) {
           // Compute bonus
           const startIcao = allResults[i].icaos[0];
@@ -360,6 +419,14 @@ const Routing = React.memo((props) => {
       allResults[i].rentalCost = Math.ceil(rentalCost);
       allResults[i].fuelCost = Math.ceil(fuelCost);
       allResults[i].plane = plane;
+      if (preferencesActive(searchPreferencesRef.current)) {
+        const prefs = searchPreferencesRef.current;
+        allResults[i].preference = describePreference(
+          allResults[i],
+          srcFromAirports(allResults[i].icaos, props.options.icaodata, tagAirport),
+          { ...prefs, home, maxHops }
+        );
+      }
     }
 
     setResults(allResults);
@@ -368,6 +435,10 @@ const Routing = React.memo((props) => {
   }
 
   const startSearch = async () => {
+    searchPreferencesRef.current = normalizePreferences({
+      ...preferences,
+      maxHops: Number(maxHops) || preferences.maxHops,
+    });
     const searchId = ++searchSequence.current;
     const policy = normalizePolicy(environmentPolicy);
     setSearchError(''); setRejections({});
@@ -409,12 +480,31 @@ const Routing = React.memo((props) => {
       }
     }
 
+    let layerContext = { choices: [] };
+    try {
+      layerContext = await resolveLayerContext({
+        selectedIds: searchPreferencesRef.current.layers,
+        choices: props.layerChoices,
+        options: props.options,
+        route: props.route,
+        hideAirport,
+        cleanLegsWithFlight,
+      });
+    } catch {
+      layerContext = { choices: [] };
+    }
+    if (searchId !== searchSequence.current) return;
+    layerContextRef.current = layerContext;
+
     // Job src
     const src = {};
     const addIcao = function(icao) {
       if (!src[icao]) {
+        const airport = props.options.icaodata[icao];
         src[icao] = {
-          c: [props.options.icaodata[icao].lon, props.options.icaodata[icao].lat],
+          c: [airport.lon, airport.lat],
+          country: airport.country || '',
+          layers: memberLayerIds(icao, airport, layerContext),
           r: []
         }
       }
@@ -429,7 +519,7 @@ const Routing = React.memo((props) => {
       planeMaxPax = 0;
       // Go through every available planes, to build an object
       // with the specifications of all plane models available
-      for (const model of aircraftModels.length ? aircraftModels : availableModels) {
+      for (const model of aircraftModels.length ? aircraftModels : visibleModels) {
         planesSpecs[model] = new Plane(model);
         planeMaxCargo = Math.max(planeMaxCargo, planesSpecs[model].maxCargo);
         planeMaxPax = Math.max(planeMaxPax, planesSpecs[model].maxPax);
@@ -451,9 +541,9 @@ const Routing = React.memo((props) => {
     // List of start points
     const icaos = [];
     if (type === "rent") {
-      for (const icao of Object.keys(planes)) {
+      for (const icao of Object.keys(visiblePlanes)) {
         if (hideAirport(icao, props.options.settings.airport, props.options.settings.display.sim)) { continue; }
-        for (const p of planes[icao]) {
+        for (const p of visiblePlanes[icao]) {
           if (!aircraftModels.length || aircraftModels.includes(p.model)) {
             icaos.push(icao);
             addIcao(icao);
@@ -558,14 +648,34 @@ const Routing = React.memo((props) => {
 
     const execute = (worker, icao) => {
       let model = 'free';
-      // If renting a plane, consider the plane with the largest capacity in Kg available
+      let home = null;
+      const homeOf = (plane) => {
+        const airport = props.options.icaodata[plane?.home];
+        return airport ? [airport.lon, airport.lat] : null;
+      };
+      // If renting a plane, consider the plane with the largest capacity in Kg available.
+      // Home follows the same plane the result will price: the lowest rental rate, and the
+      // last zero-rate plane when several owned aircraft share that model.
       if (type === 'rent') {
-        for (const p of planes[icao]) {
+        for (const p of visiblePlanes[icao] || []) {
           if (!planesSpecs[p.model]) { continue; }
           if (model === 'free' || planesSpecs[p.model].maxCargo > planesSpecs[model].maxCargo) {
             model = p.model;
           }
         }
+        let bestRate = null;
+        for (const p of visiblePlanes[icao] || []) {
+          if (p.model !== model) continue;
+          const rate = p.wet && (!p.dry || p.wet < p.dry) ? p.wet : (p.dry || 0);
+          if (bestRate === null || rate < bestRate || (rate === 0 && bestRate === 0)) {
+            bestRate = rate;
+            home = homeOf(p);
+          }
+        }
+      }
+      else {
+        const airport = planeHome ? props.options.icaodata[planeHome] : null;
+        home = airport ? [airport.lon, airport.lat] : null;
       }
       worker.postMessage({
         searchId,
@@ -586,7 +696,8 @@ const Routing = React.memo((props) => {
           maxEmptyLeg: maxEmptyLeg,
           model: model,
           resultLimit: resultLimit,
-          avoidReturn: avoidReturn
+          avoidReturn: avoidReturn,
+          preferences: { ...searchPreferencesRef.current, home }
         },
         maxHops: maxHops,
         maxBadLegs: parseInt(maxBadLegs, 10)
@@ -741,7 +852,6 @@ const Routing = React.memo((props) => {
       {!results && !loading &&
         <Box sx={{ ...styles.content, ...{ p: 2 }}}>
 
-          <EnvironmentOptions value={environmentPolicy} onChange={setEnvironmentPolicy} environment={environment} />
           <ToggleButtonGroup
             value={type}
             exclusive
@@ -770,12 +880,22 @@ const Routing = React.memo((props) => {
                   p: 1
                 }}
               >
-                <Typography variant="body">Search for the best paying routes using a rented aircraft.</Typography>
+                <Typography variant="body">
+                  {preferences.fleet === 'rental'
+                    ? 'Search for the best paying routes using rental aircraft.'
+                    : preferences.fleet === 'all'
+                      ? 'Search for the best paying routes using every loaded aircraft.'
+                      : 'Search for the best paying routes using your own aircraft.'}
+                </Typography>
               </Box>
-              {availableModels.length ?
+              {!availableModels.length ?
+                <Alert severity="error" sx={styles.formLabel}>You first need to load planes.</Alert>
+              : !visibleModels.length ?
+                <Alert severity="warning" sx={styles.formLabel}>No aircraft in that group are loaded.</Alert>
+              :
                 <Autocomplete
                   multiple
-                  options={availableModels}
+                  options={visibleModels}
                   onChange={(evt, value) => setAircraftModels(value)}
                   limitTags={2}
                   value={aircraftModels}
@@ -784,13 +904,11 @@ const Routing = React.memo((props) => {
                       {...params}
                       label='Aircraft model(s)'
                       variant='outlined'
-                      helperText='Leave empty for all available models'
+                      helperText='Leave empty for every model in this aircraft group'
                       sx={styles.formLabel}
                     />
                   }
                 />
-              :
-                <Alert severity="error" sx={styles.formLabel}>You first need to load planes.</Alert>
               }
               <FormControlLabel
                 control={<Switch checked={loop} onChange={(evt) => setLoop(evt.target.checked)} />}
@@ -1066,6 +1184,17 @@ const Routing = React.memo((props) => {
               }
             </React.Fragment>
           }
+
+          <RoutePreferences
+            value={preferences}
+            onChange={setPreferences}
+            layers={props.layerChoices || []}
+            showFleet={type === 'rent'}
+            ownedCount={ownedCount}
+            rentalCount={rentalCount}
+          />
+
+          <EnvironmentOptions value={environmentPolicy} onChange={setEnvironmentPolicy} environment={environment} />
 
           <Tooltip title="Skip a leg that flies straight back to the airport just left. A longer route home, such as A → B → C → A, is still allowed.">
             <FormControlLabel
@@ -1415,7 +1544,7 @@ const Routing = React.memo((props) => {
                 !maxHops || maxStops === '' || minLoad === '' || maxBadLegs === '' || idleTime === ''
                          || overheadLength === '' || approachLength === '' || maxEmptyLeg === '' || minDistLeg === ''
                          || (type === "free" && (!fromIcao || !maxPax || !maxCargo || !maxKg || !speed || !consumption || !fuelCapacity || !aircraftSpecsModel))
-                         || (type === "rent" && (!availableModels.length))
+                         || (type === "rent" && (!visibleModels.length))
               }
             >
               Find best routes

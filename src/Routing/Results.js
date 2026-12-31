@@ -53,8 +53,26 @@ function filterText(sortBy, result) {
     case 'payTime': return '$'+Math.round(result.payTime)+'/H';
     case 'distance': return '';
     case 'pay': return '';
+    case 'preference': {
+      const area = result.preference?.area;
+      const homeward = result.preference?.homeward;
+      if (typeof area === 'number') return `Area ${area}%`;
+      if (typeof homeward === 'number') return `Home ${homeward}%`;
+      return 'Fewer legs';
+    }
     default: return '$'+result.b+' bonus';
   }
+}
+
+function PreferenceLine({ preference }) {
+  if (!preference) return null;
+  const text = [
+    typeof preference.area === 'number' ? `Area ${preference.area}%` : null,
+    typeof preference.homeward === 'number' ? `Home ${preference.homeward}%` : null,
+    typeof preference.fewerLegs === 'number' ? `Fewer legs ${preference.fewerLegs}%` : null,
+  ].filter(Boolean).join(' · ');
+  if (!text) return null;
+  return <Typography variant="caption" color="text.secondary" display="block">{text}</Typography>;
 }
 
 const cloudSymbols = { CLR: '○', SKC: '○', NSC: '○', NCD: '○', FEW: '◔', SCT: '◑', BKN: '◕', OVC: '●', VV: '⊗', OVX: '⊗', UNKNOWN: '?' };
@@ -166,6 +184,7 @@ const List = React.memo(({results, showDetail, goTo, setRoute, nbDisplay, sortBy
         </Grid>
       </Grid>
       <EnvironmentSummary result={result} />
+      <PreferenceLine preference={result.preference} />
       <Typography
         variant="body2"
         sx={{
@@ -189,6 +208,7 @@ const sortFunctions = {
   payNM: (a, b) => b.payNM - a.payNM,
   payLeg: (a, b) => b.payLeg - a.payLeg,
   payTime: (a, b) => b.payTime - a.payTime,
+  preference: (a, b) => (b.payTime * (b.preference?.factor || 1)) - (a.payTime * (a.preference?.factor || 1)) || b.payTime - a.payTime,
   pay: (a, b) => b.pay - a.pay,
   distance: (a, b) => a.distance - b.distance,
   bonus: (a, b) => b.b - a.b,
@@ -266,7 +286,7 @@ const Results = React.memo((props) => {
   const [arrWx, setArrWx] = React.useState('');
   const [wxOnTarget, setWxOnTarget] = React.useState(false);
   const [nbDisplay, setNbDisplay] = React.useState(20);
-  const initialSort = prefersConditions(props.results[0]?.environment?.policy) ? 'conditions' : 'payTime';
+  const initialSort = props.results.some(r => r.preference) ? 'preference' : prefersConditions(props.results[0]?.environment?.policy) ? 'conditions' : 'payTime';
   const [filteredResults, setFilteredResults] = React.useState(() => [...props.results].sort(sortFunctions[initialSort]));
   const [sortBy, setSortBy] = React.useState(initialSort);
   const resultsDiv = React.useRef(null);
@@ -630,6 +650,7 @@ const Results = React.memo((props) => {
             {props.results.some(r => r.environment && (atcActive(r.environment.policy) || r.environment.policy.weather !== 'off')) && <MenuItem value="conditions">Best conditions</MenuItem>}
             {props.results.some(r => r.environment && atcActive(r.environment.policy)) && <MenuItem value="coverage">Best ATC coverage</MenuItem>}
             {props.results.some(r => r.environment?.policy.weather !== 'off' && r.environment) && <MenuItem value="weather">Best weather</MenuItem>}
+            {props.results.some(r => r.preference) && <MenuItem value="preference">Best match</MenuItem>}
             <MenuItem value="payNM">Pay per NM</MenuItem>
             <MenuItem value="payLeg">Pay per leg</MenuItem>
             <MenuItem value="payTime">Pay per flight time</MenuItem>
